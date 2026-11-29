@@ -795,6 +795,10 @@ pub(super) fn open_window_after(
         if let Some(name) = pane.name.as_deref() {
             let _ = mux.set_pane_name(&pane_id, name);
         }
+        // The relay registers the pane itself once it starts; registering
+        // here too means the window is known as the workspace's when this
+        // returns.
+        super::attach::register(mux, &pane_id, record, &execution.ex_id, planned.index);
         if pane.focus || pane.zoom {
             focus_pane = Some(pane_id.clone());
         }

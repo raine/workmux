@@ -211,6 +211,34 @@ fn mirror_step(shown: Option<&Option<ObservedAgent>>, observed: Option<&Observed
     }
 }
 
+/// Register local pane `pane_id` as relaying pane `pane` of execution
+/// `ex_id` of `record`, with no status. Views and `workmux shell` find the
+/// workspace of a window through these registrations.
+pub(super) fn register(
+    mux: &dyn Multiplexer,
+    pane_id: &str,
+    record: &WorkspaceRecord,
+    ex_id: &str,
+    pane: usize,
+) {
+    crate::state::persist_remote_registration(
+        mux,
+        pane_id,
+        RemoteUpdate {
+            at: RemoteRef {
+                remote: record.remote.clone(),
+                ws_id: record.ws_id.clone(),
+                ex_id: ex_id.to_string(),
+                pane,
+            },
+            workdir: record.local_path.clone(),
+            status_ts: None,
+            title: None,
+            agent_kind: None,
+        },
+    );
+}
+
 /// Shows the remote agent's state on the local pane the relay runs in,
 /// through the same path as local status hooks. It converges on the
 /// latest observation instead of replaying transitions.
@@ -244,11 +272,7 @@ impl StatusMirror {
             shown: None,
             checked: None,
         };
-        crate::state::persist_remote_registration(
-            mirror.mux.as_ref(),
-            &mirror.pane_id,
-            mirror.update(None, None),
-        );
+        register(mirror.mux.as_ref(), &mirror.pane_id, record, ex_id, pane);
         super::observe::spawn(config, std::slice::from_ref(&record.remote));
         Some(mirror)
     }

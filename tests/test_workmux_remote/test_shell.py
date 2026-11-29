@@ -70,7 +70,9 @@ def test_shell_opens_in_the_workspace_and_leaves_the_agent_running(
 
     # Without a name, a fresh split names the workspace by its window.
     pane = split_running_shell(mux_server, workmux_exe_path, window, "")
-    assert poll_until(lambda: len(node.sessions()) == 2, timeout=20)
+    assert poll_until(lambda: len(node.sessions()) == 2, timeout=20), pane_text(
+        mux_server, pane
+    )
     [shell] = [s for s in node.sessions() if s != f"{ex_id}-0"]
     assert shell.startswith(f"{ex_id}-shell")
     assert poll_until(

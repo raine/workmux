@@ -130,8 +130,11 @@ def test_agent_spawns_sibling(
     # sibling and opens its window without focus.
     focused = active_window(mux_server)
     tell(worktree, "spawn sib -b -p sibling-task")
-    assert poll_until(lambda: running(node, "sib"), timeout=20), node_pane(node, ex_id)
-    assert "spawn-exit-0" in node_pane(node, ex_id)
+    # The node records the sibling as running before `workmux add` returns.
+    assert poll_until(lambda: "spawn-exit-0" in node_pane(node, ex_id), timeout=20), (
+        node_pane(node, ex_id)
+    )
+    assert running(node, "sib")
     sibling = by_branch(node, "sib")
     assert sibling is not None
     assert sibling["origin"]["parent"] == parent["ws_id"]
