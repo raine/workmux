@@ -92,3 +92,7 @@ A successful `merge --squash` cleans up immediately. After `merge --squash --kee
 - **Remote branch checkout and `--pr`**: Fetch with `jj git fetch`, then create a workspace with `workmux add feature-auth --base main@origin` instead.
 - **`--with-changes`**: Create the workspace first, then move changes with `jj squash --from <revision> --into <workspace>@`.
 - **`workmux rename`**: Renaming jj workspaces through workmux is not supported.
+
+## Credits
+
+Thanks to [@sundbp](https://github.com/sundbp), [@richardcase](https://github.com/richardcase), [@ajkavanagh](https://github.com/ajkavanagh), [@evantravers](https://github.com/evantravers) and [@rytswd](https://github.com/rytswd) for helping bring jj support to workmux.
