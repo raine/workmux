@@ -22,9 +22,18 @@ editUrl: https://github.com/raine/workmux/edit/main/CHANGELOG.md
 <!-- skipped: v0.1.25 -->
 <!-- skipped: v0.1.8 -->
 
-## Unreleased
+## v0.1.285 (2026-11-30)
 
-- Add opt-in desktop notifications when an agent needs input or finishes, set with `notifications.desktop` in the global config. A short delay (`notifications.delay_seconds`, default 1s) skips states the agent leaves right away. ([#378](https://github.com/raine/workmux/issues/378))
+<!-- highlight: Jujutsu support -->
+
+- **New!** Use workmux with [jj](https://jj-vcs.github.io/jj/) in colocated repositories (jj 0.46 or newer). See the [jj guide](https://workmux.dev/guide/jj/) for setup and limitations. ([#59](https://github.com/raine/workmux/issues/59))
+- Add opt-in desktop notifications when an agent needs input or finishes, set with `notifications.desktop` in the global config. ([#378](https://github.com/raine/workmux/issues/378))
+- Add `workmux send --skill <name>` to invoke a skill in the target agent's own syntax, so the coordinator skill's merges work with Pi, Codex and OpenCode agents. ([#376](https://github.com/raine/workmux/issues/376))
+- Add `workmux skill show <name>` to print a bundled skill's instructions, so the worktree skill's `--merge` option works in agents that can't invoke the merge skill directly. ([#376](https://github.com/raine/workmux/issues/376))
+- Keep the dashboard selection at the same row after removing a worktree, instead of jumping back to the top.
+- Fix Rex commands failing with "REX_SESSION not set" on newer Rex versions. ([#372](https://github.com/raine/workmux/pull/372))
+- Preserve terminal colors in Rex dashboard previews. ([#371](https://github.com/raine/workmux/pull/371))
+- Fix `workmux shell` sometimes failing with "not in the window of a remote workspace" right after `workmux add --remote` or `workmux open`.
 
 ## v0.1.284 (2026-11-21)
 
