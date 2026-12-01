@@ -22,6 +22,10 @@ editUrl: https://github.com/raine/workmux/edit/main/CHANGELOG.md
 <!-- skipped: v0.1.25 -->
 <!-- skipped: v0.1.8 -->
 
+## v0.1.286 (2026-12-01)
+
+- Perf: Make the dashboard, sidebar, and sidebar navigation faster on the Rex backend. ([#381](https://github.com/raine/workmux/pull/381))
+
 ## v0.1.285 (2026-11-30)
 
 <!-- highlight: Jujutsu support -->
