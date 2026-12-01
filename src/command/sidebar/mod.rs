@@ -410,16 +410,18 @@ pub fn set_group_by(mode: Option<&str>, clear: bool) -> Result<()> {
 /// the current session.
 pub fn navigate(action: NavAction) -> Result<()> {
     let (mux, host) = sidebar_mux()?;
-    let context = match &host {
-        SidebarHost::Tmux(tmux) => tmux::navigation_context(tmux)?,
-        SidebarHost::Zellij { .. } | SidebarHost::Rex(_) => {
-            placed::navigation_context(&host, mux.as_ref())?
-        }
-    };
-    let target = navigation::select_target(&context, &action)?;
     match &host {
-        SidebarHost::Tmux(tmux) => tmux::switch_client(tmux, &target)?,
-        SidebarHost::Zellij { .. } | SidebarHost::Rex(_) => mux.switch_to_pane(&target, None)?,
+        SidebarHost::Tmux(tmux) => {
+            let context = tmux::navigation_context(tmux)?;
+            let target = navigation::select_target(&context, &action)?;
+            tmux::switch_client(tmux, &target)?;
+        }
+        SidebarHost::Zellij { .. } => {
+            let context = placed::navigation_context(&host, mux.as_ref())?;
+            let target = navigation::select_target(&context, &action)?;
+            mux.switch_to_pane(&target, None)?;
+        }
+        SidebarHost::Rex(rex) => placed::navigate_rex(&host, rex, &action)?,
     }
     signal_daemon(&host);
     Ok(())

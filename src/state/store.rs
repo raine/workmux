@@ -1400,6 +1400,26 @@ impl StateStore {
         self.reconcile_agents_for_context(all_agents, mux, &instance, false, true)
     }
 
+    /// Like [`StateStore::load_all_reconciled_agents`], reconciling against a
+    /// live pane snapshot the caller already fetched.
+    pub(crate) fn load_all_reconciled_agents_from_snapshot(
+        &self,
+        mux: &dyn crate::multiplexer::Multiplexer,
+        live_panes: &HashMap<String, crate::multiplexer::LivePaneInfo>,
+        current_boot_id: Option<&str>,
+    ) -> Result<Vec<crate::multiplexer::AgentPane>> {
+        let all_agents = self.list_all_agents()?;
+        let instance = mux.instance_id();
+        self.reconcile_agents_from_snapshot(
+            all_agents,
+            mux,
+            &instance,
+            live_panes,
+            current_boot_id,
+            true,
+        )
+    }
+
     /// Observe reconciled agents together with the complete state-file census.
     pub fn load_reconciled_agent_report(
         &self,
@@ -1453,16 +1473,8 @@ impl StateStore {
         strict_server_identity: bool,
         prune_stale: bool,
     ) -> Result<Vec<crate::multiplexer::AgentPane>> {
-        let live_panes = if strict_server_identity {
-            mux.get_all_live_pane_info_strict()?
-        } else {
-            mux.get_all_live_pane_info()?
-        };
-        let current_boot_id = if strict_server_identity {
-            mux.server_boot_id()?
-        } else {
-            mux.server_boot_id().unwrap_or(None)
-        };
+        let (live_panes, current_boot_id) =
+            mux.get_all_live_pane_info_with_boot_id(strict_server_identity)?;
         self.reconcile_agents_from_snapshot(
             all_agents,
             mux,

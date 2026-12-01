@@ -22,7 +22,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::config::Config;
 use crate::git::{self, GitStatus};
 use crate::github::{CheckSummary, PrSummary};
-use crate::multiplexer::{AgentPane, Multiplexer};
+use crate::multiplexer::{AgentPane, LivePaneInfo, Multiplexer};
 use crate::state::StateStore;
 use crate::workflow::types::WorktreeInfo;
 
@@ -44,6 +44,8 @@ pub struct App {
     pub agents: Vec<AgentPane>,
     /// Full agent list before name/stale filtering (populated by refresh())
     all_agents: Vec<AgentPane>,
+    /// Latest live pane snapshot from refresh(), used for backend-direct captures
+    live_panes: HashMap<String, LivePaneInfo>,
     pub table_state: TableState,
     /// Track the selected item by pane_id to preserve selection across reorders
     selected_pane_id: Option<String>,
@@ -190,12 +192,19 @@ impl App {
     ) -> Result<Self> {
         let config = Config::load(None)?;
 
+        // Fetch one live pane snapshot up front so backends that derive the
+        // active pane, launch session, and reconciled agents from the same
+        // query avoid repeating it during startup.
+        let initial_snapshot = mux.get_all_live_pane_info_with_boot_id(false).ok();
+
         // Get the active pane's directory to indicate the active worktree.
         // Try multiplexer first (handles popup case), fall back to current_dir.
-        let current_worktree = mux
-            .get_client_active_pane_path()
-            .or_else(|_| std::env::current_dir())
-            .ok();
+        let current_worktree = match &initial_snapshot {
+            Some((live_panes, _)) => mux.client_active_pane_path_from(live_panes),
+            None => mux.get_client_active_pane_path(),
+        }
+        .or_else(|_| std::env::current_dir())
+        .ok();
 
         // Preview size: CLI override > tmux saved > config default
         // Clamp to 10-90 to handle manually corrupted tmux variables
@@ -228,7 +237,10 @@ impl App {
         } else {
             ScopeMode::load()
         };
-        let launch_session = mux.client_session();
+        let launch_session = match &initial_snapshot {
+            Some((live_panes, _)) => mux.client_session_from(live_panes),
+            None => mux.client_session(),
+        };
         let git_statuses = git::load_status_cache();
         let pr_statuses = crate::github::load_pr_cache();
         let check_statuses = crate::github::load_check_cache();
@@ -243,6 +255,7 @@ impl App {
             mux,
             agents: Vec::new(),
             all_agents: Vec::new(),
+            live_panes: HashMap::new(),
             table_state: TableState::default(),
             selected_pane_id: None,
             current_worktree,
@@ -318,7 +331,7 @@ impl App {
             sweep_progress: None,
         };
 
-        app.refresh();
+        app.refresh_with_snapshot(initial_snapshot);
 
         // Select first item if available
         if !app.agents.is_empty() {
@@ -336,6 +349,13 @@ impl App {
     }
 
     pub fn refresh(&mut self) {
+        self.refresh_with_snapshot(None);
+    }
+
+    fn refresh_with_snapshot(
+        &mut self,
+        snapshot: Option<(HashMap<String, LivePaneInfo>, Option<String>)>,
+    ) {
         self.sleeping_pane_ids = load_sleeping_pane_ids(self.mux.as_ref());
 
         // Load agents from StateStore with reconciliation against live pane state
@@ -343,10 +363,27 @@ impl App {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        self.all_agents = StateStore::new()
-            .and_then(|store| store.load_all_reconciled_agents(self.mux.as_ref()))
-            .map(|agents| crate::remote::agents::for_views(&self.config, agents, now_ts))
-            .unwrap_or_default();
+        let snapshot =
+            snapshot.or_else(|| self.mux.get_all_live_pane_info_with_boot_id(false).ok());
+        self.all_agents = match snapshot {
+            Some((live_panes, boot_id)) => {
+                self.live_panes = live_panes;
+                StateStore::new()
+                    .and_then(|store| {
+                        store.load_all_reconciled_agents_from_snapshot(
+                            self.mux.as_ref(),
+                            &self.live_panes,
+                            boot_id.as_deref(),
+                        )
+                    })
+                    .map(|agents| crate::remote::agents::for_views(&self.config, agents, now_ts))
+                    .unwrap_or_default()
+            }
+            None => {
+                self.live_panes.clear();
+                Vec::new()
+            }
+        };
 
         // Load interrupted pane IDs from daemon runtime state
         if let Ok(store) = StateStore::new() {

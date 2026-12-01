@@ -90,7 +90,9 @@ for _, s in ipairs(rex.call("session.list").sessions or {}) do
     end
   end
 end
-return { instance_id = status.instance_id, sessions = sessions, panes = panes, windows = windows }
+local ok_clients, client_list = pcall(rex.call, "client.list")
+local clients = ok_clients and type(client_list) == "table" and client_list.clients or nil
+return { instance_id = status.instance_id, sessions = sessions, panes = panes, windows = windows, clients = clients }
 "#;
 
 /// The server from `$REX_SERVER`, passed to every `rex` call with `-S`.
@@ -145,13 +147,13 @@ struct RexSession {
 
 /// One pane (block) as reported by the snapshot script.
 #[derive(Debug, Clone, Deserialize)]
-struct RexPane {
-    session_id: String,
+pub(crate) struct RexPane {
+    pub(crate) session_id: String,
     session: String,
-    window_id: String,
+    pub(crate) window_id: String,
     window: String,
     window_index: u32,
-    block_id: String,
+    pub(crate) block_id: String,
     #[serde(default)]
     floating: bool,
     #[serde(default)]
@@ -204,15 +206,17 @@ impl RexPane {
 
 /// Everything the snapshot script reports.
 #[derive(Debug, Default, Deserialize)]
-struct RexSnapshot {
+pub(crate) struct RexSnapshot {
     /// The server's instance ID, new each time the server starts.
     instance_id: Option<String>,
     #[serde(default, deserialize_with = "lua_list")]
     sessions: Vec<RexSession>,
     #[serde(default, deserialize_with = "lua_list")]
-    panes: Vec<RexPane>,
+    pub(crate) panes: Vec<RexPane>,
     #[serde(default, deserialize_with = "lua_list")]
     windows: Vec<sidebar::RexWindowLayout>,
+    #[serde(default, deserialize_with = "lua_optional_list")]
+    clients: Option<Vec<RexClient>>,
 }
 
 /// A Lua list. Rex prints an empty Lua table as `{}`, not `[]`.
@@ -233,6 +237,27 @@ where
     })
 }
 
+/// An optional Lua list: `None` when omitted or `null`, `Some(Vec)` when a list
+/// or empty Lua table `{}`.
+fn lua_optional_list<'de, D, T>(deserializer: D) -> std::result::Result<Option<Vec<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum LuaList<T> {
+        List(Vec<T>),
+        Empty(serde::de::IgnoredAny),
+    }
+    Ok(
+        Option::<LuaList<T>>::deserialize(deserializer)?.map(|list| match list {
+            LuaList::List(items) => items,
+            LuaList::Empty(_) => Vec::new(),
+        }),
+    )
+}
+
 impl RexSnapshot {
     fn parse(output: &str) -> Result<Self> {
         let trimmed = output.trim();
@@ -242,7 +267,15 @@ impl RexSnapshot {
         serde_json::from_str(trimmed).context("Failed to parse the Rex pane list")
     }
 
-    fn pane(&self, pane_id: &str) -> Option<&RexPane> {
+    fn boot_id(&self) -> Option<String> {
+        self.instance_id.clone().filter(|id| !id.is_empty())
+    }
+
+    pub(crate) fn live_panes(&self) -> HashMap<String, LivePaneInfo> {
+        self.panes.iter().map(RexPane::live_pane_info).collect()
+    }
+
+    pub(crate) fn pane(&self, pane_id: &str) -> Option<&RexPane> {
         self.panes.iter().find(|p| p.block_id == pane_id)
     }
 
@@ -251,10 +284,27 @@ impl RexSnapshot {
             .ok_or_else(|| anyhow!("Pane {} not found", pane_id))
     }
 
+    /// The session holding `$REX_BLOCK`: read from the snapshot when the block
+    /// is in a window, falling back to `target.resolve` for detached blocks.
+    pub(crate) fn current_session_id(&self) -> Option<String> {
+        let block = RexBackend::current_block_id()?;
+        self.pane(&block)
+            .map(|p| p.session_id.clone())
+            .or_else(|| RexBackend::resolve_block_session_id(&block))
+    }
+
+    pub(crate) fn active_pane_id(&self, current_session: Option<&str>) -> Option<String> {
+        self.panes
+            .iter()
+            .filter(|p| p.active)
+            .find(|p| current_session.is_none_or(|s| p.session_id == s))
+            .map(|p| p.block_id.clone())
+    }
+
     /// The session with this label. Rex labels need not be unique, so the
     /// current session wins, then the first one in server order.
     fn session_id(&self, label: &str) -> Option<String> {
-        self.session_id_from(label, RexBackend::block_session_id().as_deref())
+        self.session_id_from(label, self.current_session_id().as_deref())
     }
 
     fn session_id_from(&self, label: &str, current: Option<&str>) -> Option<String> {
@@ -286,7 +336,7 @@ impl RexSnapshot {
             .iter()
             .filter(|p| !p.floating && p.window == full_name)
             .collect();
-        match RexBackend::block_session_id() {
+        match self.current_session_id() {
             Some(current) if named.iter().any(|p| p.session_id == current) => named
                 .into_iter()
                 .filter(|p| p.session_id == current)
@@ -327,15 +377,16 @@ impl RexSnapshot {
     }
 }
 
-/// A connected client as reported by `rex client ls --json`.
-#[derive(Debug, Deserialize)]
+/// A connected client as reported by `client.list` / `rex client ls --json`.
+#[derive(Debug, Clone, Deserialize)]
 struct RexClient {
     client_id: String,
     info: Option<RexClientInfo>,
-    session_ids: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "lua_list")]
+    session_ids: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct RexClientInfo {
     kind: Option<String>,
 }
@@ -346,10 +397,17 @@ impl RexClient {
     }
 
     fn has_session(&self, session_id: &str) -> bool {
-        self.session_ids
-            .as_ref()
-            .is_some_and(|ids| ids.iter().any(|id| id == session_id))
+        self.session_ids.iter().any(|id| id == session_id)
     }
+}
+
+fn select_app_client(clients: &[RexClient], current_session: Option<&str>) -> Result<String> {
+    let apps: Vec<&RexClient> = clients.iter().filter(|c| c.is_app()).collect();
+    apps.iter()
+        .find(|c| current_session.is_some_and(|s| c.has_session(s)))
+        .or(apps.first())
+        .map(|c| c.client_id.clone())
+        .ok_or_else(|| anyhow!("No Rex app is connected"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -378,9 +436,13 @@ impl RexBackend {
         }
     }
 
-    /// The session holding this process's Rex terminal, looked up from `$REX_BLOCK`.
-    pub(crate) fn block_session_id() -> Option<String> {
-        let block = std::env::var("REX_BLOCK").ok()?;
+    pub(crate) fn current_block_id() -> Option<String> {
+        std::env::var("REX_BLOCK")
+            .ok()
+            .filter(|id| is_rex_block(Some(id)))
+    }
+
+    fn resolve_block_session_id(block: &str) -> Option<String> {
         let resolved = Self
             .call_api(
                 "target.resolve",
@@ -393,8 +455,10 @@ impl RexBackend {
             .map(str::to_string)
     }
 
-    fn is_current_session(session_id: &str) -> bool {
-        Self::block_session_id().as_deref() == Some(session_id)
+    /// The session holding this process's Rex terminal, looked up from `$REX_BLOCK`.
+    pub(crate) fn block_session_id() -> Option<String> {
+        let block = Self::current_block_id()?;
+        Self::resolve_block_session_id(&block)
     }
 
     /// Call a server API method and return its JSON result.
@@ -425,7 +489,7 @@ impl RexBackend {
             .with_context(|| format!("Failed to parse the result of Rex API method {method}"))
     }
 
-    fn snapshot(&self) -> Result<RexSnapshot> {
+    pub(crate) fn snapshot(&self) -> Result<RexSnapshot> {
         // The script lists every session itself. Drop the session and block
         // from the environment: once workmux closes the session it runs in,
         // `rex do` can't resolve them and fails.
@@ -472,7 +536,14 @@ impl RexBackend {
     }
 
     /// The Rex app client to ask for session switches.
-    fn app_client_id(&self) -> Result<String> {
+    fn app_client_id(
+        &self,
+        snapshot: &RexSnapshot,
+        current_session: Option<&str>,
+    ) -> Result<String> {
+        if let Some(clients) = snapshot.clients.as_deref() {
+            return select_app_client(clients, current_session);
+        }
         let output = self
             .rex_cmd()
             .args(&["client", "ls", "--json"])
@@ -480,13 +551,7 @@ impl RexBackend {
             .context("Failed to list Rex clients")?;
         let list: RexClientList =
             serde_json::from_str(&output).context("Failed to parse the Rex client list")?;
-        let apps: Vec<&RexClient> = list.clients.iter().filter(|c| c.is_app()).collect();
-        let current = Self::block_session_id();
-        apps.iter()
-            .find(|c| current.as_deref().is_some_and(|s| c.has_session(s)))
-            .or(apps.first())
-            .map(|c| c.client_id.clone())
-            .ok_or_else(|| anyhow!("No Rex app is connected"))
+        select_app_client(&list.clients, current_session)
     }
 
     fn select_session_args(session_id: &str, window_id: Option<&str>) -> Vec<String> {
@@ -502,8 +567,14 @@ impl RexBackend {
     }
 
     /// Ask the Rex app to show a session, and optionally one of its windows.
-    fn select_in_app(&self, session_id: &str, window_id: Option<&str>) -> Result<()> {
-        let client = self.app_client_id()?;
+    fn select_in_app(
+        &self,
+        snapshot: &RexSnapshot,
+        current_session: Option<&str>,
+        session_id: &str,
+        window_id: Option<&str>,
+    ) -> Result<()> {
+        let client = self.app_client_id(snapshot, current_session)?;
         let args = Self::select_session_args(session_id, window_id);
         let mut cmd_args = vec!["-C", client.as_str()];
         cmd_args.extend(args.iter().map(String::as_str));
@@ -522,11 +593,23 @@ impl RexBackend {
     /// is refused. In the current session the server-side focus still lands,
     /// so a refused switch stays quiet.
     fn show_window(&self, snapshot: &RexSnapshot, pane: &RexPane) {
-        if Self::is_current_session(&pane.session_id) {
-            let _ = self.select_in_app(&pane.session_id, Some(&pane.window_id));
+        let current = snapshot.current_session_id();
+        if current.as_deref() == Some(pane.session_id.as_str()) {
+            let _ = self.select_in_app(
+                snapshot,
+                current.as_deref(),
+                &pane.session_id,
+                Some(&pane.window_id),
+            );
         } else {
             let label = snapshot.session_label(&pane.session_id).unwrap_or_default();
-            self.show_session(&pane.session_id, label, Some(&pane.window_id));
+            self.show_session(
+                snapshot,
+                current.as_deref(),
+                &pane.session_id,
+                label,
+                Some(&pane.window_id),
+            );
         }
     }
 
@@ -535,8 +618,15 @@ impl RexBackend {
     /// Switching the visible session is a client action, which Rex only
     /// accepts from the CLI with Remote Control turned on. Without it the
     /// work is already done, so say where it is instead of failing.
-    fn show_session(&self, session_id: &str, label: &str, window_id: Option<&str>) {
-        if let Err(error) = self.select_in_app(session_id, window_id) {
+    fn show_session(
+        &self,
+        snapshot: &RexSnapshot,
+        current_session: Option<&str>,
+        session_id: &str,
+        label: &str,
+        window_id: Option<&str>,
+    ) {
+        if let Err(error) = self.select_in_app(snapshot, current_session, session_id, window_id) {
             eprintln!(
                 "workmux: open the Rex session '{label}' to see it \
                  (switching needs Remote Control on in Rex Settings: {error:#})"
@@ -544,13 +634,25 @@ impl RexBackend {
         }
     }
 
-    fn shell_show_session_cmd(&self, session_id: &str, window_id: Option<&str>) -> Result<String> {
-        let client = self.app_client_id()?;
+    fn shell_show_session_cmd(
+        &self,
+        snapshot: &RexSnapshot,
+        session_id: &str,
+        window_id: Option<&str>,
+    ) -> Result<String> {
+        let current = snapshot.current_session_id();
+        let client = self.app_client_id(snapshot, current.as_deref())?;
         let args = Self::select_session_args(session_id, window_id).join(" ");
         Ok(format!(
             "{} -C {client} {args} >/dev/null 2>&1",
             shell_rex()
         ))
+    }
+
+    pub(crate) fn switch_to_pane_in(&self, snapshot: &RexSnapshot, pane_id: &str) -> Result<()> {
+        let pane = snapshot.require_pane(pane_id)?;
+        self.show_window(snapshot, pane);
+        self.focus_block(pane)
     }
 
     fn close_window_shell_cmd(pane: &RexPane) -> String {
@@ -697,20 +799,13 @@ impl Multiplexer for RexBackend {
     }
 
     fn current_pane_id(&self) -> Option<String> {
-        std::env::var("REX_BLOCK")
-            .ok()
-            .filter(|id| is_rex_block(Some(id)))
+        Self::current_block_id()
     }
 
     fn active_pane_id(&self) -> Option<String> {
         let snapshot = self.snapshot().ok()?;
-        let current = Self::block_session_id();
-        snapshot
-            .panes
-            .iter()
-            .filter(|p| p.active)
-            .find(|p| current.as_ref().is_none_or(|s| &p.session_id == s))
-            .map(|p| p.block_id.clone())
+        let current = snapshot.current_session_id();
+        snapshot.active_pane_id(current.as_deref())
     }
 
     fn get_client_active_pane_path(&self) -> Result<PathBuf> {
@@ -718,6 +813,26 @@ impl Multiplexer for RexBackend {
             .current_pane_id()
             .ok_or_else(|| anyhow!("REX_BLOCK not set"))?;
         let path = self.snapshot()?.require_pane(&pane_id)?.cwd_path();
+        if path.as_os_str().is_empty() {
+            return Err(anyhow!(
+                "Rex did not report a directory for pane {}",
+                pane_id
+            ));
+        }
+        Ok(path)
+    }
+
+    fn client_active_pane_path_from(
+        &self,
+        live_panes: &HashMap<String, LivePaneInfo>,
+    ) -> Result<PathBuf> {
+        let pane_id = self
+            .current_pane_id()
+            .ok_or_else(|| anyhow!("REX_BLOCK not set"))?;
+        let path = live_panes
+            .get(&pane_id)
+            .map(|p| p.working_dir.clone())
+            .ok_or_else(|| anyhow!("Pane {} not found", pane_id))?;
         if path.as_os_str().is_empty() {
             return Err(anyhow!(
                 "Rex did not report a directory for pane {}",
@@ -781,8 +896,12 @@ impl Multiplexer for RexBackend {
 
     fn switch_to_session(&self, prefix: &str, name: &str) -> Result<()> {
         let full_name = util::prefixed(prefix, name);
-        let session_id = self.snapshot()?.require_session_id(&full_name)?;
-        self.show_session(&session_id, &full_name, None);
+        let snapshot = self.snapshot()?;
+        let current = snapshot.current_session_id();
+        let session_id = snapshot
+            .session_id_from(&full_name, current.as_deref())
+            .ok_or_else(|| anyhow!("Session '{}' not found", full_name))?;
+        self.show_session(&snapshot, current.as_deref(), &session_id, &full_name, None);
         Ok(())
     }
 
@@ -917,7 +1036,7 @@ impl Multiplexer for RexBackend {
         );
         // The app only follows a client action, see `show_window`
         Ok(
-            match self.shell_show_session_cmd(&pane.session_id, Some(&pane.window_id)) {
+            match self.shell_show_session_cmd(&snapshot, &pane.session_id, Some(&pane.window_id)) {
                 Ok(show) => format!("{focus}; {show}"),
                 Err(_) => focus,
             },
@@ -932,8 +1051,9 @@ impl Multiplexer for RexBackend {
     }
 
     fn shell_switch_session_cmd(&self, full_name: &str) -> Result<String> {
-        let session_id = self.snapshot()?.require_session_id(full_name)?;
-        self.shell_show_session_cmd(&session_id, None)
+        let snapshot = self.snapshot()?;
+        let session_id = snapshot.require_session_id(full_name)?;
+        self.shell_show_session_cmd(&snapshot, &session_id, None)
     }
 
     fn shell_kill_session_cmd(&self, full_name: &str) -> Result<String> {
@@ -959,9 +1079,9 @@ impl Multiplexer for RexBackend {
     }
 
     fn get_all_window_names(&self) -> Result<HashSet<String>> {
-        let current = Self::block_session_id();
-        Ok(self
-            .snapshot()?
+        let snapshot = self.snapshot()?;
+        let current = snapshot.current_session_id();
+        Ok(snapshot
             .panes
             .iter()
             .filter(|p| current.as_ref().is_none_or(|s| &p.session_id == s))
@@ -1022,9 +1142,7 @@ impl Multiplexer for RexBackend {
 
     fn switch_to_pane(&self, pane_id: &str, _window_hint: Option<&str>) -> Result<()> {
         let snapshot = self.snapshot()?;
-        let pane = snapshot.require_pane(pane_id)?;
-        self.show_window(&snapshot, pane);
-        self.focus_block(pane)
+        self.switch_to_pane_in(&snapshot, pane_id)
     }
 
     fn kill_pane(&self, pane_id: &str) -> Result<()> {
@@ -1113,11 +1231,17 @@ impl Multiplexer for RexBackend {
     // === Multi-Session Support ===
 
     fn current_session(&self) -> Option<String> {
-        let current = Self::block_session_id()?;
-        self.snapshot()
-            .ok()?
-            .session_label(&current)
-            .map(str::to_string)
+        let snapshot = self.snapshot().ok()?;
+        let current = snapshot.current_session_id()?;
+        snapshot.session_label(&current).map(str::to_string)
+    }
+
+    fn client_session_from(&self, live_panes: &HashMap<String, LivePaneInfo>) -> Option<String> {
+        let pane_id = self.current_pane_id()?;
+        live_panes
+            .get(&pane_id)
+            .and_then(|p| p.session.clone())
+            .or_else(|| self.current_session())
     }
 
     // === State Reconciliation ===
@@ -1151,6 +1275,17 @@ impl Multiplexer for RexBackend {
         Ok(self.snapshot()?.pane(pane_id).map(|p| p.live_pane_info().1))
     }
 
+    fn get_live_pane_snapshot(&self, pane_id: &str) -> Result<Option<LivePaneSnapshot>> {
+        let snapshot = self.snapshot()?;
+        let Some(pane) = snapshot.pane(pane_id) else {
+            return Ok(None);
+        };
+        Ok(Some(LivePaneSnapshot {
+            pane: pane.live_pane_info().1,
+            boot_id: snapshot.boot_id(),
+        }))
+    }
+
     fn get_all_window_names_all_sessions(&self) -> Result<HashSet<String>> {
         Ok(self
             .snapshot()?
@@ -1161,12 +1296,15 @@ impl Multiplexer for RexBackend {
     }
 
     fn get_all_live_pane_info(&self) -> Result<HashMap<String, LivePaneInfo>> {
-        Ok(self
-            .snapshot()?
-            .panes
-            .iter()
-            .map(RexPane::live_pane_info)
-            .collect())
+        Ok(self.snapshot()?.live_panes())
+    }
+
+    fn get_all_live_pane_info_with_boot_id(
+        &self,
+        _strict_server_identity: bool,
+    ) -> Result<(HashMap<String, LivePaneInfo>, Option<String>)> {
+        let snapshot = self.snapshot()?;
+        Ok((snapshot.live_panes(), snapshot.boot_id()))
     }
 
     fn split_pane(
@@ -1308,5 +1446,68 @@ mod tests {
                 "window_id=window:2"
             ]
         );
+    }
+
+    #[test]
+    fn parses_optional_clients_including_lua_empty_tables() {
+        assert!(
+            RexSnapshot::parse(r#"{"sessions":{}}"#)
+                .unwrap()
+                .clients
+                .is_none()
+        );
+        assert!(
+            RexSnapshot::parse(r#"{"clients":null}"#)
+                .unwrap()
+                .clients
+                .is_none()
+        );
+        assert_eq!(
+            RexSnapshot::parse(r#"{"clients":{}}"#)
+                .unwrap()
+                .clients
+                .unwrap()
+                .len(),
+            0
+        );
+        let snapshot = RexSnapshot::parse(
+            r#"{"clients":[
+                {"client_id":"client:cli","info":{"kind":"cli"},"session_ids":{}},
+                {"client_id":"client:app1","info":{"kind":"app"},"session_ids":["session:1"]},
+                {"client_id":"client:app2","info":{"kind":"app"},"session_ids":["session:2"]}
+            ]}"#,
+        )
+        .unwrap();
+        let clients = snapshot.clients.as_deref().unwrap();
+        assert_eq!(clients.len(), 3);
+        assert!(clients[0].session_ids.is_empty());
+        assert_eq!(
+            select_app_client(clients, Some("session:2")).unwrap(),
+            "client:app2"
+        );
+        assert_eq!(
+            select_app_client(clients, Some("session:9")).unwrap(),
+            "client:app1"
+        );
+        assert_eq!(select_app_client(clients, None).unwrap(), "client:app1");
+        assert!(select_app_client(&clients[..1], Some("session:1")).is_err());
+    }
+
+    #[test]
+    fn active_pane_id_prefers_current_session() {
+        let snapshot = RexSnapshot::parse(
+            r#"{"panes":[
+                {"session_id":"session:1","session":"a","window_id":"window:1","window":"w1",
+                 "window_index":1,"block_id":"block:1","active":true},
+                {"session_id":"session:2","session":"b","window_id":"window:2","window":"w2",
+                 "window_index":1,"block_id":"block:2","active":true}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            snapshot.active_pane_id(Some("session:2")).as_deref(),
+            Some("block:2")
+        );
+        assert_eq!(snapshot.active_pane_id(None).as_deref(), Some("block:1"));
     }
 }
