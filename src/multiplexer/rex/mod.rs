@@ -271,6 +271,10 @@ impl RexSnapshot {
         self.instance_id.clone().filter(|id| !id.is_empty())
     }
 
+    pub(crate) fn live_panes(&self) -> HashMap<String, LivePaneInfo> {
+        self.panes.iter().map(RexPane::live_pane_info).collect()
+    }
+
     pub(crate) fn pane(&self, pane_id: &str) -> Option<&RexPane> {
         self.panes.iter().find(|p| p.block_id == pane_id)
     }
@@ -1292,12 +1296,7 @@ impl Multiplexer for RexBackend {
     }
 
     fn get_all_live_pane_info(&self) -> Result<HashMap<String, LivePaneInfo>> {
-        Ok(self
-            .snapshot()?
-            .panes
-            .iter()
-            .map(RexPane::live_pane_info)
-            .collect())
+        Ok(self.snapshot()?.live_panes())
     }
 
     fn get_all_live_pane_info_with_boot_id(
@@ -1305,9 +1304,7 @@ impl Multiplexer for RexBackend {
         _strict_server_identity: bool,
     ) -> Result<(HashMap<String, LivePaneInfo>, Option<String>)> {
         let snapshot = self.snapshot()?;
-        let boot_id = snapshot.boot_id();
-        let panes = snapshot.panes.iter().map(RexPane::live_pane_info).collect();
-        Ok((panes, boot_id))
+        Ok((snapshot.live_panes(), snapshot.boot_id()))
     }
 
     fn split_pane(

@@ -717,10 +717,7 @@ pub(super) fn current_window(obs: &RexSidebarObservation) -> Option<&RexSidebarW
 /// The session holding `$REX_BLOCK`: read from the observation when the block
 /// is in a window, falling back to `target.resolve` for detached blocks.
 pub(super) fn current_session_id(obs: &RexSidebarObservation) -> Option<String> {
-    let block = RexBackend::current_block_id()?;
-    obs.windows
-        .iter()
-        .find(|w| w.blocks.iter().any(|b| b.block_id == block))
+    current_window(obs)
         .map(|w| w.session_id.clone())
         .or_else(RexBackend::block_session_id)
 }

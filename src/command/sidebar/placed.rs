@@ -7,9 +7,9 @@ use std::fs::File;
 use anyhow::{Result, anyhow};
 
 use crate::config::{Config, SidebarHeight, SidebarPosition, SidebarWidth};
-use crate::multiplexer::Multiplexer;
 use crate::multiplexer::rex::RexBackend;
 use crate::multiplexer::rex::sidebar::RexSidebarObservation;
+use crate::multiplexer::{LivePaneInfo, Multiplexer};
 
 use super::app::HostIdentity;
 use super::app::SidebarFilterMode;
@@ -221,41 +221,16 @@ pub(super) fn toggle_rex(
 
 /// Navigate to an agent on Rex using a single server snapshot for both target
 /// selection and pane switching.
-pub(super) fn navigate_rex(rex: &RexHost, action: &NavAction) -> Result<()> {
+pub(super) fn navigate_rex(host: &SidebarHost, rex: &RexHost, action: &NavAction) -> Result<()> {
     let snapshot = rex.backend().snapshot()?;
     let current_session = snapshot.current_session_id();
     let current_pane = snapshot
         .active_pane_id(current_session.as_deref())
         .or_else(RexBackend::current_block_id)
         .unwrap_or_default();
-    let current_window = snapshot
-        .pane(&current_pane)
-        .map(|pane| pane.window_id.clone())
-        .unwrap_or_default();
-    let pane_windows: HashMap<String, String> = snapshot
-        .panes
-        .iter()
-        .map(|pane| (pane.block_id.clone(), pane.window_id.clone()))
-        .collect();
-    let pane_sessions: HashMap<String, String> = snapshot
-        .panes
-        .iter()
-        .map(|pane| (pane.block_id.clone(), pane.session_id.clone()))
-        .collect();
-    // One read, so the filter, agents and view come from the same state.
-    let mut state = session_state::read(rex.instance_id()).unwrap_or_default();
-    // An unknown caller session matches no agent.
-    let session_filter = (state.prefs.filter_mode() == SidebarFilterMode::Session)
-        .then(|| current_session.unwrap_or_default());
-    let context = NavigationContext {
-        agents: std::mem::take(&mut state.ordered_agents),
-        view: state.window_views.remove(&current_window),
-        current_pane,
-        current_window,
-        pane_windows,
-        pane_sessions,
-        session_filter,
-    };
+    let context = navigation_context_from(host, &snapshot.live_panes(), current_pane, || {
+        current_session
+    });
     let target = super::navigation::select_target(&context, action)?;
     rex.backend().switch_to_pane_in(&snapshot, &target)
 }
@@ -315,6 +290,19 @@ pub(super) fn navigation_context(
         .active_pane_id()
         .or_else(|| mux.current_pane_id())
         .unwrap_or_default();
+    Ok(navigation_context_from(host, &live, current_pane, || {
+        host.current_session()
+    }))
+}
+
+/// Navigation context from panes the caller already observed. The caller's
+/// session is only looked up when the session filter needs it.
+fn navigation_context_from(
+    host: &SidebarHost,
+    live: &HashMap<String, LivePaneInfo>,
+    current_pane: String,
+    current_session: impl FnOnce() -> Option<String>,
+) -> NavigationContext {
     let current_window = live
         .get(&current_pane)
         .and_then(|info| info.window_id.clone())
@@ -331,8 +319,8 @@ pub(super) fn navigation_context(
     let mut state = session_state::read(&host.instance_id()).unwrap_or_default();
     // An unknown caller session matches no agent.
     let session_filter = (state.prefs.filter_mode() == SidebarFilterMode::Session)
-        .then(|| host.current_session().unwrap_or_default());
-    Ok(NavigationContext {
+        .then(|| current_session().unwrap_or_default());
+    NavigationContext {
         agents: std::mem::take(&mut state.ordered_agents),
         view: state.window_views.remove(&current_window),
         current_pane,
@@ -340,5 +328,5 @@ pub(super) fn navigation_context(
         pane_windows,
         pane_sessions,
         session_filter,
-    })
+    }
 }

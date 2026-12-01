@@ -421,7 +421,7 @@ pub fn navigate(action: NavAction) -> Result<()> {
             let target = navigation::select_target(&context, &action)?;
             mux.switch_to_pane(&target, None)?;
         }
-        SidebarHost::Rex(rex) => placed::navigate_rex(rex, &action)?,
+        SidebarHost::Rex(rex) => placed::navigate_rex(&host, rex, &action)?,
     }
     signal_daemon(&host);
     Ok(())
