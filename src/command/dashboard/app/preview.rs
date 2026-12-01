@@ -60,7 +60,10 @@ impl App {
             .find(|agent| agent.pane_id == pane_id && crate::remote::agents::is_detached(agent))
             .and_then(|agent| agent.remote.clone());
         let Some(remote) = detached else {
-            return self.mux.capture_pane(pane_id, PREVIEW_LINES);
+            return match self.live_panes.get(pane_id) {
+                Some(info) => self.mux.capture_pane_at(pane_id, info, PREVIEW_LINES),
+                None => self.mux.capture_pane(pane_id, PREVIEW_LINES),
+            };
         };
         let busy = self.remote_preview_fetch.is_some_and(|(started, running)| {
             started.elapsed()

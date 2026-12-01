@@ -708,10 +708,21 @@ pub(super) fn sync(rex: &RexHost) -> Result<RexSidebarObservation> {
 
 /// The window holding the Rex block this process runs in.
 pub(super) fn current_window(obs: &RexSidebarObservation) -> Option<&RexSidebarWindow> {
-    let block = std::env::var("REX_BLOCK").ok()?;
+    let block = RexBackend::current_block_id()?;
     obs.windows
         .iter()
         .find(|w| w.blocks.iter().any(|b| b.block_id == block))
+}
+
+/// The session holding `$REX_BLOCK`: read from the observation when the block
+/// is in a window, falling back to `target.resolve` for detached blocks.
+pub(super) fn current_session_id(obs: &RexSidebarObservation) -> Option<String> {
+    let block = RexBackend::current_block_id()?;
+    obs.windows
+        .iter()
+        .find(|w| w.blocks.iter().any(|b| b.block_id == block))
+        .map(|w| w.session_id.clone())
+        .or_else(RexBackend::block_session_id)
 }
 
 /// Whether the current window shows a workmux sidebar.

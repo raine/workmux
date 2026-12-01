@@ -209,7 +209,7 @@ pub(crate) fn exec_layout(cwd: &Path, argv: &[String], label: Option<&str>) -> V
 impl super::RexSnapshot {
     fn sidebar_observation(self) -> RexSidebarObservation {
         let mut obs = RexSidebarObservation {
-            boot_id: self.instance_id.clone().filter(|id| !id.is_empty()),
+            boot_id: self.boot_id(),
             ..Default::default()
         };
         let mut blocks: HashMap<(String, String), Vec<RexSidebarBlock>> = HashMap::new();
@@ -352,8 +352,14 @@ impl RexBackend {
     pub(crate) fn show_block(&self, block_id: &str) -> Result<bool> {
         let snapshot = self.snapshot()?;
         let pane = snapshot.require_pane(block_id)?;
+        let current = snapshot.current_session_id();
         let shown = self
-            .select_in_app(&pane.session_id, Some(&pane.window_id))
+            .select_in_app(
+                &snapshot,
+                current.as_deref(),
+                &pane.session_id,
+                Some(&pane.window_id),
+            )
             .is_ok();
         self.focus_block(pane)?;
         Ok(shown)

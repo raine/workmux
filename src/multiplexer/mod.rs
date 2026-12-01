@@ -190,6 +190,15 @@ pub trait Multiplexer: Send + Sync {
     /// Get the working directory of the active pane in the current client's session
     fn get_client_active_pane_path(&self) -> Result<PathBuf>;
 
+    /// Like [`Self::get_client_active_pane_path`], reusing an existing live pane
+    /// snapshot when the backend can resolve the active pane from it.
+    fn client_active_pane_path_from(
+        &self,
+        _live_panes: &std::collections::HashMap<String, LivePaneInfo>,
+    ) -> Result<PathBuf> {
+        self.get_client_active_pane_path()
+    }
+
     // === Window/Tab Management ===
 
     /// Create a new window/tab with the given parameters.
@@ -961,6 +970,15 @@ pub trait Multiplexer: Send + Sync {
         self.current_session()
     }
 
+    /// Like [`Self::client_session`], reusing an existing live pane snapshot
+    /// when the backend can resolve the session from it.
+    fn client_session_from(
+        &self,
+        _live_panes: &std::collections::HashMap<String, LivePaneInfo>,
+    ) -> Option<String> {
+        self.client_session()
+    }
+
     /// Get all window names across ALL sessions/workspaces.
     ///
     /// Default implementation returns same as get_all_window_names() (single session).
@@ -1022,6 +1040,30 @@ pub trait Multiplexer: Send + Sync {
         &self,
     ) -> Result<std::collections::HashMap<String, LivePaneInfo>> {
         self.get_all_live_pane_info()
+    }
+
+    /// Get live pane info for all panes together with the server's boot ID.
+    ///
+    /// Backends that receive both from a single query can override this to
+    /// avoid a second round-trip.
+    fn get_all_live_pane_info_with_boot_id(
+        &self,
+        strict_server_identity: bool,
+    ) -> Result<(
+        std::collections::HashMap<String, LivePaneInfo>,
+        Option<String>,
+    )> {
+        let live_panes = if strict_server_identity {
+            self.get_all_live_pane_info_strict()?
+        } else {
+            self.get_all_live_pane_info()?
+        };
+        let boot_id = if strict_server_identity {
+            self.server_boot_id()?
+        } else {
+            self.server_boot_id().unwrap_or(None)
+        };
+        Ok((live_panes, boot_id))
     }
 
     /// Get the server's boot identifier for crash detection.
