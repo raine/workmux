@@ -153,23 +153,6 @@ pub fn shell_command_with_env(
     shell_command_with_env_mode(hook_shell, command, workdir, env_vars, ShellOutput::Inherit)
 }
 
-/// Run a lifecycle hook with additional environment variables and optional output inheritance.
-/// The hook command is appended after all configured shell arguments.
-pub fn shell_command_with_env_output(
-    hook_shell: Option<&[String]>,
-    command: &str,
-    workdir: &Path,
-    env_vars: &[(&str, &str)],
-    inherit_output: bool,
-) -> Result<()> {
-    let output = if inherit_output {
-        ShellOutput::Inherit
-    } else {
-        ShellOutput::Silent
-    };
-    shell_command_with_env_mode(hook_shell, command, workdir, env_vars, output)
-}
-
 pub fn shell_command_with_env_mode(
     hook_shell: Option<&[String]>,
     command: &str,
@@ -216,15 +199,38 @@ pub fn shell_command_with_env_mode(
     })?;
 
     if !status.success() {
-        return Err(anyhow!(
-            "Lifecycle hook command failed with exit code {} using '{}': {}",
-            status.code().unwrap_or(-1),
-            executable,
-            command
-        ));
+        return Err(HookExitError {
+            exit_code: status.code(),
+            executable: executable.clone(),
+            command: command.to_string(),
+        }
+        .into());
     }
     Ok(())
 }
+
+/// A lifecycle hook that ran and exited unsuccessfully.
+#[derive(Debug)]
+pub struct HookExitError {
+    /// The exit code, or `None` when a signal terminated the hook.
+    pub exit_code: Option<i32>,
+    executable: String,
+    command: String,
+}
+
+impl std::fmt::Display for HookExitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Lifecycle hook command failed with exit code {} using '{}': {}",
+            self.exit_code.unwrap_or(-1),
+            self.executable,
+            self.command
+        )
+    }
+}
+
+impl std::error::Error for HookExitError {}
 
 #[cfg(test)]
 mod tests {

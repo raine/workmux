@@ -22,6 +22,10 @@ editUrl: https://github.com/raine/workmux/edit/main/CHANGELOG.md
 <!-- skipped: v0.1.25 -->
 <!-- skipped: v0.1.8 -->
 
+## Unreleased
+
+- Remove worktrees from scripts and other programs with `workmux remove --headless`, which skips prompts and uncommitted-change checks, still runs `pre_remove` hooks, and works without a running multiplexer. Add `--json` for a machine-readable receipt.
+
 ## v0.1.286 (2026-12-01)
 
 - Perf: Make the dashboard, sidebar, and sidebar navigation faster on the Rex backend. ([#381](https://github.com/raine/workmux/pull/381))

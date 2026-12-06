@@ -14,7 +14,10 @@ use tracing::{debug, info, warn};
 pub use git::get_worktree_mode;
 
 use super::context::WorkflowContext;
-use super::types::{CleanupResult, DeferredCleanup, SourceTarget, WorktreeCleanupIdentity};
+use super::types::{
+    CleanupResult, DeferredCleanup, HookRun, PreRemoveHookFailed, SourceTarget,
+    WorktreeCleanupIdentity,
+};
 
 const WINDOW_CLOSE_DELAY_MS: u64 = 300;
 const TARGET_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -29,8 +32,9 @@ fn run_pre_remove_hooks(
     handle: &str,
     worktree_path: &Path,
     branch_name: &str,
-    show_hook_output: bool,
-) -> Result<()> {
+    hook_output: cmd::ShellOutput,
+) -> Result<Vec<HookRun>> {
+    let mut runs = Vec::new();
     if let Some(pre_remove_hooks) = &context.config.pre_remove {
         info!(
             branch = branch_name,
@@ -55,17 +59,29 @@ fn run_pre_remove_hooks(
         for command in pre_remove_hooks {
             // Run the hook with the worktree path as the working directory.
             // This allows for relative paths like `node_modules` in the command.
-            cmd::shell_command_with_env_output(
+            let result = cmd::shell_command_with_env_mode(
                 context.config.hook_shell.as_deref(),
                 command,
                 worktree_path,
                 &hook_env,
-                show_hook_output,
-            )
-            .with_context(|| format!("Failed to run pre-remove command: '{}'", command))?;
+                hook_output,
+            );
+            let exit_code = match &result {
+                Ok(()) => Some(0),
+                Err(error) => error
+                    .downcast_ref::<cmd::HookExitError>()
+                    .and_then(|error| error.exit_code),
+            };
+            runs.push(HookRun {
+                command: command.clone(),
+                exit_code,
+            });
+            if let Err(error) = result {
+                return Err(error.context(PreRemoveHookFailed { runs }));
+            }
         }
     }
-    Ok(())
+    Ok(runs)
 }
 
 /// Remove prompt files from temp dir matching the branch name.
@@ -97,20 +113,16 @@ fn prepare_destructive_cleanup(
     worktree_path: &Path,
     branch_name: &str,
     no_hooks: bool,
-    show_hook_output: bool,
-) -> Result<()> {
+    hook_output: cmd::ShellOutput,
+) -> Result<Vec<HookRun>> {
     // Hooks observe the live worktree before prompt files or repository state disappear.
-    if worktree_path.exists() && !no_hooks {
-        run_pre_remove_hooks(
-            context,
-            handle,
-            worktree_path,
-            branch_name,
-            show_hook_output,
-        )?;
-    }
+    let hooks = if worktree_path.exists() && !no_hooks {
+        run_pre_remove_hooks(context, handle, worktree_path, branch_name, hook_output)?
+    } else {
+        Vec::new()
+    };
     cleanup_prompt_files(branch_name);
-    Ok(())
+    Ok(hooks)
 }
 
 fn matching_target_regex(prefix: &str, target_name: &str) -> Regex {
@@ -224,7 +236,8 @@ pub struct CleanupOptions {
     pub force: bool,
     pub keep_branch: bool,
     pub no_hooks: bool,
-    pub show_hook_output: bool,
+    /// Where `pre_remove` hook stdout and stderr go.
+    pub hook_output: cmd::ShellOutput,
 }
 
 fn capture_worktree_identity(
@@ -509,7 +522,7 @@ fn cleanup_impl(
         force,
         keep_branch,
         no_hooks,
-        show_hook_output,
+        hook_output,
     } = options;
 
     if context.is_main_worktree(worktree_path) {
@@ -541,16 +554,14 @@ fn cleanup_impl(
     {
         info!(branch = branch_name, handle, path = %worktree_path.display(), "cleanup:headless");
         context.chdir_to_main_worktree()?;
-        if worktree_path.exists() && !no_hooks {
-            run_pre_remove_hooks(
-                context,
-                handle,
-                worktree_path,
-                branch_name,
-                show_hook_output,
-            )?;
-        }
-        cleanup_prompt_files(branch_name);
+        let pre_remove_hooks = prepare_destructive_cleanup(
+            context,
+            handle,
+            worktree_path,
+            branch_name,
+            no_hooks,
+            hook_output,
+        )?;
         let quarantine_identity = expected_identity
             .as_ref()
             .map(QuarantineIdentity::repository)
@@ -569,6 +580,7 @@ fn cleanup_impl(
             source_target_is_active: false,
             source_target_to_close: None,
             deferred_cleanup: None,
+            pre_remove_hooks,
         });
     }
 
@@ -674,6 +686,7 @@ fn cleanup_impl(
         source_target_is_active,
         source_target_to_close: None,
         deferred_cleanup: None,
+        pre_remove_hooks: Vec::new(),
     };
 
     let perform_fs_git_cleanup = || -> Result<()> {
@@ -750,13 +763,13 @@ fn cleanup_impl(
             })
         });
 
-        prepare_destructive_cleanup(
+        result.pre_remove_hooks = prepare_destructive_cleanup(
             context,
             handle,
             worktree_path,
             branch_name,
             no_hooks,
-            show_hook_output,
+            hook_output,
         )?;
 
         if missing_admin_identity.is_some() {
@@ -839,13 +852,13 @@ fn cleanup_impl(
             }
         }
         // Targets close before hooks so hook subprocesses cannot keep them alive.
-        prepare_destructive_cleanup(
+        result.pre_remove_hooks = prepare_destructive_cleanup(
             context,
             handle,
             worktree_path,
             branch_name,
             no_hooks,
-            show_hook_output,
+            hook_output,
         )?;
         perform_fs_git_cleanup()?;
     }

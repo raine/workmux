@@ -222,7 +222,7 @@ fn merge_inner(
             force: true,
             keep_branch: false,
             no_hooks: options.no_hooks,
-            show_hook_output: true,
+            hook_output: crate::cmd::ShellOutput::Inherit,
         },
     );
     if let Err(err) = &local {
@@ -823,7 +823,7 @@ fn discard_copy(
                 force: true,
                 keep_branch: !created_branch,
                 no_hooks: !run_hooks,
-                show_hook_output: run_hooks,
+                hook_output: crate::cmd::ShellOutput::Inherit,
             },
         )
         .with_context(|| format!("Failed to remove the local copy at {}", path.display()))?;

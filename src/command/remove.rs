@@ -2,6 +2,7 @@ use crate::multiplexer::{create_backend, detect_backend};
 use crate::workflow::WorkflowContext;
 use crate::{config, git, spinner, workflow};
 use anyhow::{Context, Result, anyhow};
+use serde::Serialize;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
@@ -44,6 +45,193 @@ pub fn run(
     }
 
     run_specified(names, force, keep_branch, confirm_unmerged, config)
+}
+
+/// Stable failure codes in the `workmux remove --headless --json` receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum HeadlessRemoveErrorCode {
+    /// Not exactly one worktree name was given.
+    InvalidArguments,
+    /// The target is a remote or sandboxed workspace, which headless removal
+    /// does not handle.
+    Unsupported,
+    WorktreeNotFound,
+    /// A `pre_remove` hook failed, so nothing was removed.
+    HookFailed,
+    /// Removal failed for any other reason.
+    RemoveFailed,
+}
+
+#[derive(Serialize)]
+struct HeadlessRemoveHook<'a> {
+    phase: &'static str,
+    command: &'a str,
+    /// `null` when the hook could not start or a signal terminated it.
+    exit_code: Option<i32>,
+    output: &'static str,
+}
+
+#[derive(Serialize)]
+struct HeadlessRemoveError {
+    code: HeadlessRemoveErrorCode,
+    message: String,
+}
+
+#[derive(Serialize)]
+struct HeadlessRemoveReceipt<'a> {
+    schema_version: u32,
+    ok: bool,
+    handle: Option<&'a str>,
+    branch: Option<&'a str>,
+    worktree_path: Option<&'a std::path::Path>,
+    branch_deleted: bool,
+    cleanup_scheduled: bool,
+    hooks: Vec<HeadlessRemoveHook<'a>>,
+    error: Option<HeadlessRemoveError>,
+}
+
+/// What headless removal resolved and did, accumulated so a failure receipt
+/// still reports everything known up to the failure.
+#[derive(Default)]
+struct HeadlessRemoveOutcome {
+    handle: Option<String>,
+    branch: Option<String>,
+    worktree_path: Option<PathBuf>,
+    result: Option<workflow::types::RemoveResult>,
+    hooks: Vec<workflow::types::HookRun>,
+}
+
+/// Remove one worktree for a program: no prompts, no required multiplexer,
+/// and uncommitted changes do not block removal.
+pub fn run_headless(names: Vec<String>, keep_branch: bool, json: bool) -> Result<()> {
+    let mut outcome = HeadlessRemoveOutcome::default();
+    let result = remove_headless(&names, keep_branch, json, &mut outcome);
+    if json {
+        let error = result
+            .as_ref()
+            .err()
+            .map(|(code, error)| HeadlessRemoveError {
+                code: *code,
+                message: format!("{error:#}"),
+            });
+        let removed = outcome.result.as_ref();
+        let receipt = HeadlessRemoveReceipt {
+            schema_version: 1,
+            ok: error.is_none(),
+            handle: outcome.handle.as_deref(),
+            branch: outcome
+                .branch
+                .as_deref()
+                .filter(|branch| !branch.is_empty()),
+            worktree_path: outcome.worktree_path.as_deref(),
+            branch_deleted: removed.is_some_and(|result| result.branch_deleted),
+            cleanup_scheduled: removed.is_some_and(|result| result.cleanup_scheduled),
+            hooks: outcome
+                .hooks
+                .iter()
+                .map(|run| HeadlessRemoveHook {
+                    phase: "pre_remove",
+                    command: &run.command,
+                    exit_code: run.exit_code,
+                    output: "stderr",
+                })
+                .collect(),
+            error,
+        };
+        println!("{}", serde_json::to_string(&receipt)?);
+        io::stdout().flush()?;
+    }
+    result.map_err(|(_, error)| error)
+}
+
+fn remove_headless(
+    names: &[String],
+    keep_branch: bool,
+    json: bool,
+    outcome: &mut HeadlessRemoveOutcome,
+) -> std::result::Result<(), (HeadlessRemoveErrorCode, anyhow::Error)> {
+    use HeadlessRemoveErrorCode as Code;
+
+    let [name] = names else {
+        return Err((
+            Code::InvalidArguments,
+            anyhow!("--headless removes exactly one worktree; pass its name"),
+        ));
+    };
+    if crate::remote::node::operation::in_session() || crate::sandbox::guest::is_sandbox_guest() {
+        return Err((
+            Code::Unsupported,
+            anyhow!("--headless is not supported from a remote or sandboxed workspace"),
+        ));
+    }
+    let name = super::resolve_name(Some(name)).map_err(|error| (Code::InvalidArguments, error))?;
+    outcome.handle = Some(name.clone());
+    if crate::remote::cache::find_here(&name).is_some() {
+        return Err((
+            Code::Unsupported,
+            anyhow!("'{name}' is a remote workspace; --headless removes local worktrees only"),
+        ));
+    }
+
+    let config = config::Config::load(None).map_err(|error| (Code::RemoveFailed, error))?;
+    let mux = create_backend(detect_backend());
+    let context =
+        WorkflowContext::new(config, mux, None).map_err(|error| (Code::RemoveFailed, error))?;
+
+    let (worktree_path, branch) = match git::find_worktree(&name) {
+        Ok(worktree) => worktree,
+        Err(error) => match workflow::fallback_worktree_path(&name, &context) {
+            Ok(Some(path)) => (path, String::new()),
+            Ok(None) => {
+                tracing::debug!(error = %format!("{error:#}"), "remove:headless target not found");
+                return Err((
+                    Code::WorktreeNotFound,
+                    anyhow!("Worktree '{name}' not found"),
+                ));
+            }
+            Err(error) => return Err((Code::RemoveFailed, error)),
+        },
+    };
+    if let Some(handle) = worktree_path.file_name().and_then(|n| n.to_str()) {
+        outcome.handle = Some(handle.to_string());
+    }
+    outcome.branch = Some(branch);
+    outcome.worktree_path = Some(worktree_path);
+
+    if !json {
+        super::announce_hooks(&context.config, None, super::HookPhase::PreRemove);
+    }
+    let removed = workflow::remove_headless(&name, keep_branch, &context).map_err(|error| {
+        if let Some(failure) = error.downcast_ref::<workflow::types::PreRemoveHookFailed>() {
+            outcome.hooks = failure.runs.clone();
+            (Code::HookFailed, error)
+        } else {
+            (Code::RemoveFailed, error)
+        }
+    })?;
+    super::sidebar::request_refresh_for(context.mux.as_ref());
+
+    if !json {
+        let handle = &removed.handle;
+        match removed.branch_removed.as_deref() {
+            Some(branch) if removed.branch_deleted => {
+                println!("✓ Removed worktree '{handle}' and branch '{branch}'");
+            }
+            Some(branch) if !removed.cleanup_scheduled => {
+                println!("✓ Removed worktree '{handle}' (branch '{branch}' kept)");
+            }
+            _ if removed.cleanup_scheduled => {
+                println!("✓ Scheduled removal of worktree '{handle}'");
+            }
+            _ => println!("✓ Removed worktree '{handle}'"),
+        }
+    }
+    outcome.hooks = removed.pre_remove_hooks.clone();
+    outcome.handle = Some(removed.handle.clone());
+    outcome.worktree_path = Some(removed.worktree_path.clone());
+    outcome.result = Some(removed);
+    Ok(())
 }
 
 /// Ask the sandbox supervisor to remove this workspace, printing its output.

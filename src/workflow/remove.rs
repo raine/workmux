@@ -2,6 +2,7 @@ use anyhow::{Result, anyhow};
 use std::io::{self, Write};
 use std::path::PathBuf;
 
+use crate::cmd::ShellOutput;
 use crate::git;
 use crate::sandbox;
 use tracing::{debug, info};
@@ -26,7 +27,7 @@ pub fn remove(
     keep_branch: bool,
     context: &WorkflowContext,
 ) -> Result<RemoveResult> {
-    remove_with_hook_output(handle, force, keep_branch, context, true)
+    remove_with_hook_output(handle, force, keep_branch, context, ShellOutput::Inherit)
 }
 
 /// Remove a worktree while keeping hook output away from the terminal.
@@ -36,7 +37,24 @@ pub fn remove_quiet(
     keep_branch: bool,
     context: &WorkflowContext,
 ) -> Result<RemoveResult> {
-    remove_with_hook_output(handle, force, keep_branch, context, false)
+    remove_with_hook_output(handle, force, keep_branch, context, ShellOutput::Silent)
+}
+
+/// Remove a worktree for a non-interactive caller that has done its own
+/// safety checks: uncommitted changes do not block removal, and hook output
+/// goes to stderr so stdout stays machine-readable.
+pub fn remove_headless(
+    handle: &str,
+    keep_branch: bool,
+    context: &WorkflowContext,
+) -> Result<RemoveResult> {
+    remove_with_hook_output(
+        handle,
+        true,
+        keep_branch,
+        context,
+        ShellOutput::RedirectToStderr,
+    )
 }
 
 fn remove_with_hook_output(
@@ -44,7 +62,7 @@ fn remove_with_hook_output(
     force: bool,
     keep_branch: bool,
     context: &WorkflowContext,
-    show_hook_output: bool,
+    hook_output: ShellOutput,
 ) -> Result<RemoveResult> {
     info!(handle = handle, force, keep_branch, "remove:start");
 
@@ -160,11 +178,14 @@ fn remove_with_hook_output(
             force,
             keep_branch,
             no_hooks: false,
-            show_hook_output,
+            hook_output,
         },
     )?;
 
-    if attachment.manages_mux() {
+    // Only a target that removal was invoked from needs closing here; other
+    // matching targets were already killed during cleanup. Skipping this when
+    // there is none keeps removal working without a running multiplexer.
+    if attachment.manages_mux() && cleanup_result.source_target_to_close.is_some() {
         cleanup::navigate_to_target_and_close(
             context.mux.as_ref(),
             &context.prefix,
@@ -177,7 +198,7 @@ fn remove_with_hook_output(
     }
 
     let cleanup_scheduled = cleanup_result.deferred_cleanup.is_some();
-    if cleanup_scheduled && show_hook_output {
+    if cleanup_scheduled && hook_output == ShellOutput::Inherit {
         if context.jj {
             println!("✓ Scheduled removal of workspace '{}'", actual_handle);
         } else if checked_out_branch.is_none() {
@@ -197,8 +218,12 @@ fn remove_with_hook_output(
     }
 
     Ok(RemoveResult {
+        handle: actual_handle.to_string(),
+        worktree_path,
+        branch_deleted: !keep_branch && !cleanup_scheduled,
         branch_removed: checked_out_branch,
         cleanup_scheduled,
+        pre_remove_hooks: cleanup_result.pre_remove_hooks,
     })
 }
 

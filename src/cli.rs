@@ -557,6 +557,14 @@ enum Commands {
         /// Keep the local branch (only remove worktree and tmux window)
         #[arg(short = 'k', long)]
         keep_branch: bool,
+
+        /// Remove one named worktree without prompts or a required multiplexer (implies --force)
+        #[arg(long, conflicts_with_all = ["gone", "all"])]
+        headless: bool,
+
+        /// Emit a machine-readable removal receipt
+        #[arg(long, requires = "headless")]
+        json: bool,
     },
 
     /// List all worktrees
@@ -1355,7 +1363,15 @@ pub fn run() -> Result<()> {
             all,
             force,
             keep_branch,
-        } => command::remove::run(names, gone, all, force, keep_branch),
+            headless,
+            json,
+        } => {
+            if headless {
+                command::remove::run_headless(names, keep_branch, json)
+            } else {
+                command::remove::run(names, gone, all, force, keep_branch)
+            }
+        }
         Commands::Rename { names, branch } => {
             reject_remote("rename", names.iter())?;
             command::rename::run(names, branch)

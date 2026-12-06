@@ -783,7 +783,9 @@ sessions, windows, panes, layouts, or pane commands. The JSON receipt includes
 `schema_version`, `handle`, `branch`, absolute `worktree_path`, absolute
 `working_directory`, `base_branch`, and `post_create_hooks_run`.
 
-Headless worktrees persist until removed with `workmux remove <handle>`. A later
+Headless worktrees persist until removed with `workmux remove <handle>`, or
+`workmux remove <handle> --headless --json` from automation (see
+[Headless removal](#headless-removal)). A later
 `workmux open <handle>` attaches a workmux-managed multiplexer target. Headless
 branch arguments are local branch names; remote branch syntax is rejected.
 `--pr <number|url>` checks out a pull or merge request the same way as without
@@ -1401,6 +1403,11 @@ Supports removing multiple worktrees in a single command.
 - `--force`, `-f`: Skip confirmation prompt and ignore uncommitted changes
 - `--keep-branch`, `-k`: Remove only the worktree and tmux window while keeping
   the local branch
+- `--headless`: Remove exactly one named worktree without prompts, for scripts
+  and other programs. Implies `--force`. See
+  [Headless removal](#headless-removal).
+- `--json`: Emit a machine-readable removal receipt on stdout. Requires
+  `--headless`.
 
 Set `confirm_unmerged_removal: false` to remove branches with unmerged commits
 without an extra confirmation. Worktrees with uncommitted changes remain
@@ -1439,6 +1446,64 @@ workmux rm --gone -f
 # Remove all worktrees at once
 workmux rm --all
 ```
+#### Headless removal
+
+Automation that manages its own worktrees, such as a tool that created them with
+`workmux add --headless`, can remove one without prompts:
+
+```bash
+workmux remove suba-parser-a1b2c3d4 --headless --json
+```
+
+`--headless` takes exactly one worktree name and cannot be combined with
+`--all` or `--gone`. It skips confirmation and removes worktrees with
+uncommitted changes, as with `--force`; `--keep-branch` keeps the branch. It
+runs `pre_remove` hooks and the same cleanup as an interactive removal. A
+multiplexer window or session for the worktree is closed if one exists; a
+missing multiplexer or window is not an error. Hook output goes to stderr.
+
+With `--json`, stdout contains one JSON receipt and nothing else:
+
+```json
+{
+  "schema_version": 1,
+  "ok": true,
+  "handle": "suba-parser-a1b2c3d4",
+  "branch": "suba-parser-a1b2c3d4",
+  "worktree_path": "/home/me/project__worktrees/suba-parser-a1b2c3d4",
+  "branch_deleted": true,
+  "cleanup_scheduled": false,
+  "hooks": [
+    {
+      "phase": "pre_remove",
+      "command": "docker compose down",
+      "exit_code": 0,
+      "output": "stderr"
+    }
+  ],
+  "error": null
+}
+```
+
+`exit_code` is `null` when a hook could not start or was killed by a signal.
+`cleanup_scheduled` is true only when removal runs from inside the worktree's
+own multiplexer target, which defers filesystem and branch cleanup until that
+target closes.
+
+On failure the command exits nonzero, `ok` is `false`, and `error` holds a
+stable `code` and a human-readable `message`. Fields that were not resolved
+before the failure are `null`. Error codes:
+
+- `invalid_arguments`: no worktree name, or more than one.
+- `unsupported`: the target is a remote workspace, or the command runs inside a
+  remote or sandboxed workspace.
+- `worktree_not_found`: no worktree matches the name.
+- `hook_failed`: a `pre_remove` hook failed and nothing was removed. `hooks`
+  ends with the failed hook.
+- `remove_failed`: any other failure.
+
+Invalid flag combinations, such as `--json` without `--headless`, are rejected
+before the command runs, with exit status 2 and no receipt.
 
 ---
 

@@ -583,7 +583,7 @@ fn create_impl(
                         force: true,
                         keep_branch: !create_new,
                         no_hooks: true,
-                        show_hook_output: false,
+                        hook_output: crate::cmd::ShellOutput::Silent,
                     },
                 );
                 return match rollback {
@@ -781,7 +781,7 @@ fn create_impl(
                         force: true,
                         keep_branch: !create_new,
                         no_hooks: true,
-                        show_hook_output: false,
+                        hook_output: crate::cmd::ShellOutput::Silent,
                     },
                 );
                 return match rollback {
@@ -899,7 +899,7 @@ fn rollback_transfer(
                 force: true,
                 keep_branch: false,
                 no_hooks: true,
-                show_hook_output: false,
+                hook_output: crate::cmd::ShellOutput::Silent,
             },
         )
     {

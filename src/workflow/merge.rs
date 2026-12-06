@@ -423,7 +423,7 @@ fn finish(
             force: true,
             keep_branch: false,
             no_hooks,
-            show_hook_output: true,
+            hook_output: crate::cmd::ShellOutput::Inherit,
         },
     ) {
         Ok(result) => result,

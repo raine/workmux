@@ -80,8 +80,15 @@ pub struct MergeResult {
 
 /// Result of removing a worktree
 pub struct RemoveResult {
+    pub handle: String,
+    pub worktree_path: PathBuf,
+    /// The branch checked out in the worktree, whether or not it was deleted.
     pub branch_removed: Option<String>,
+    /// The branch was deleted during this call. Scheduled cleanup deletes it
+    /// later instead.
+    pub branch_deleted: bool,
     pub cleanup_scheduled: bool,
+    pub pre_remove_hooks: Vec<HookRun>,
 }
 
 /// Result of renaming a worktree
@@ -134,6 +141,31 @@ pub struct CleanupResult {
     /// Full cleanup deferred until after target close (rename + prune + branch delete).
     /// Scheduled results retain this payload until the detached worker starts.
     pub deferred_cleanup: Option<DeferredCleanup>,
+    /// `pre_remove` hooks run during cleanup, in order.
+    pub pre_remove_hooks: Vec<HookRun>,
+}
+
+/// One lifecycle hook invocation and how it exited.
+#[derive(Clone, Debug)]
+pub struct HookRun {
+    pub command: String,
+    /// `Some(0)` on success; `None` when the hook could not start or a signal
+    /// terminated it.
+    pub exit_code: Option<i32>,
+}
+
+/// A `pre_remove` hook failed. `runs` lists every hook attempted, ending with
+/// the failed one.
+#[derive(Debug)]
+pub struct PreRemoveHookFailed {
+    pub runs: Vec<HookRun>,
+}
+
+impl std::fmt::Display for PreRemoveHookFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let command = self.runs.last().map_or("", |run| run.command.as_str());
+        write!(f, "Failed to run pre-remove command: '{command}'")
+    }
 }
 
 /// Options for setting up a worktree environment
