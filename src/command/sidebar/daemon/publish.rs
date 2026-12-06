@@ -741,6 +741,7 @@ mod tests {
                 prompt: None,
                 remote: None,
                 status_token: None,
+                owner: None,
             };
             store.upsert_agent(&state).unwrap();
         }

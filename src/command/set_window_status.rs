@@ -6,8 +6,9 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{IsTerminal, Read, Seek, SeekFrom};
 use std::path::Path;
-use tracing::warn;
+use tracing::{debug, warn};
 
+use crate::agent_owner::{AgentOwner, Caller};
 use crate::config::Config;
 use crate::multiplexer::{
     AgentStatus, BackendType, LivePaneInfo, Multiplexer, STATUS_TARGET_BACKEND_ENV,
@@ -90,7 +91,11 @@ pub fn run(cmd: SetWindowStatusCommand) -> Result<()> {
 
     let config = Config::load(None)?;
     let hook = read_hook_input();
+    let caller = Caller::detect();
     run_for_status_target(hook.as_ref(), |mux, pane_id| {
+        let Some(owner) = claim_pane(mux, pane_id, hook.as_ref(), &caller) else {
+            return Ok(());
+        };
         apply_status_update(
             &cmd,
             &config,
@@ -98,6 +103,7 @@ pub fn run(cmd: SetWindowStatusCommand) -> Result<()> {
             pane_id,
             hook.as_ref().and_then(HookInput::session_id),
             hook.as_ref().and_then(HookInput::prompt),
+            owner,
         )
     })
 }
@@ -112,6 +118,7 @@ pub fn register_agent() -> Result<()> {
     }
 
     let hook = read_hook_input();
+    let caller = Caller::detect();
     // Registration starts a fresh record, so a missing prompt clears it.
     // Config is read only for a prompt, so a broken config never blocks
     // registration.
@@ -122,6 +129,9 @@ pub fn register_agent() -> Result<()> {
         None => PromptUpdate::Clear,
     };
     run_for_status_target(hook.as_ref(), |mux, pane_id| {
+        let Some(owner) = claim_pane(mux, pane_id, hook.as_ref(), &caller) else {
+            return Ok(());
+        };
         let _ = mux.clear_status(pane_id);
         crate::state::persist_agent_registration(
             mux,
@@ -130,10 +140,89 @@ pub fn register_agent() -> Result<()> {
                 .and_then(HookInput::session_id)
                 .map(str::to_string),
             prompt,
+            owner,
         );
         crate::command::sidebar::request_refresh_for(mux);
         Ok(())
     })
+}
+
+/// Apply the ownership rule for `caller` on `pane_id`. Returns the owner to
+/// record, or `None` when the command must be ignored.
+fn claim_pane(
+    mux: &dyn Multiplexer,
+    pane_id: &str,
+    hook: Option<&HookInput>,
+    caller: &Caller,
+) -> Option<Option<AgentOwner>> {
+    let decide = |stored: Option<&AgentState>| {
+        decide_owner(
+            stored.and_then(|state| state.owner.as_ref()),
+            stored.and_then(|state| state.agent_session_id.as_deref()),
+            caller,
+            hook,
+            claude_background_hook(),
+            AgentOwner::is_alive,
+        )
+    };
+    let stored = crate::state::stored_agent(mux, pane_id);
+    let mut decision = decide(stored.as_ref());
+    // A record left in a recycled pane says nothing about its new agent.
+    // Checked only on refusal, which keeps accepted hooks to one pane query.
+    if decision.is_none()
+        && let Some(stored) = &stored
+        && !crate::state::is_current_record(mux, stored)
+    {
+        decision = decide(None);
+    }
+    if decision.is_none() {
+        debug!(%pane_id, ?caller, "ignoring status hook from a process that does not own the pane");
+    }
+    decision
+}
+
+/// Ownership rule. A pane without a live owner can be claimed by any agent.
+/// While the owner runs, it keeps the pane: only the owner itself, the same
+/// agent session in another process, or a Claude background worker
+/// continuing the owner's session (which takes over) may update it. Commands
+/// typed at a terminal are always accepted.
+///
+/// Returns the owner to record, or `None` to ignore the command.
+fn decide_owner(
+    owner: Option<&AgentOwner>,
+    owner_session_id: Option<&str>,
+    caller: &Caller,
+    hook: Option<&HookInput>,
+    background_hook: bool,
+    is_alive: impl Fn(&AgentOwner) -> bool,
+) -> Option<Option<AgentOwner>> {
+    let live_owner = owner.filter(|owner| is_alive(owner));
+    let invoker = match caller {
+        Caller::Terminal => return Some(live_owner.cloned()),
+        Caller::Unknown => return live_owner.is_none().then_some(None),
+        Caller::Agent(invoker) => invoker,
+    };
+    let Some(owner) = live_owner else {
+        return Some(Some(invoker.clone()));
+    };
+    if owner == invoker {
+        return Some(Some(owner.clone()));
+    }
+    let (Some(session_id), Some(owner_session_id)) =
+        (hook.and_then(HookInput::session_id), owner_session_id)
+    else {
+        return None;
+    };
+    if session_id == owner_session_id {
+        return Some(Some(owner.clone()));
+    }
+    let continues_owner_session = background_hook
+        && hook
+            .and_then(HookInput::transcript_path)
+            .is_some_and(|transcript| {
+                transcript_records_continuation(transcript, owner_session_id, session_id)
+            });
+    continues_owner_session.then(|| Some(invoker.clone()))
 }
 
 fn status_tracking_disabled() -> bool {
@@ -196,6 +285,7 @@ fn apply_status_update(
     pane_id: &str,
     agent_session_id: Option<&str>,
     prompt: Option<&str>,
+    owner: Option<AgentOwner>,
 ) -> Result<()> {
     let change = match cmd {
         SetWindowStatusCommand::Working => Some(AgentStatus::Working),
@@ -203,12 +293,22 @@ fn apply_status_update(
         SetWindowStatusCommand::Done => Some(AgentStatus::Done),
         SetWindowStatusCommand::Clear => None,
     };
-    apply_status(config, mux, pane_id, change, agent_session_id, prompt, None)
+    apply_status(
+        config,
+        mux,
+        pane_id,
+        change,
+        agent_session_id,
+        prompt,
+        None,
+        owner,
+    )
 }
 
 /// Show `status` on `pane_id` (`None` clears it): the multiplexer's status
 /// icon, the state store and the sidebar. Status hooks and panes relaying a
 /// remote agent (`remote`) both come through here.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_status(
     config: &Config,
     mux: &dyn Multiplexer,
@@ -217,6 +317,7 @@ pub(crate) fn apply_status(
     agent_session_id: Option<&str>,
     prompt: Option<&str>,
     remote: Option<RemoteUpdate>,
+    owner: Option<AgentOwner>,
 ) -> Result<()> {
     match status {
         None => {
@@ -254,6 +355,7 @@ pub(crate) fn apply_status(
                         None,
                         agent_session_id.map(str::to_string),
                         prompt,
+                        owner,
                     ) {
                         crate::notifications::schedule_status(&config.notifications, &transition);
                     }
@@ -674,7 +776,11 @@ fn select_pane_for_agent_session(
 }
 
 fn register_via_rpc() -> Result<()> {
-    let prompt = read_hook_input()
+    let hook = read_hook_input();
+    if !guest_claims_pane(hook.as_ref(), true) {
+        return Ok(());
+    }
+    let prompt = hook
         .as_ref()
         .and_then(HookInput::initial_prompt)
         .and_then(normalize_prompt);
@@ -689,14 +795,93 @@ fn run_via_rpc(cmd: SetWindowStatusCommand) -> Result<()> {
         SetWindowStatusCommand::Clear => "clear",
     };
 
+    let hook = read_hook_input();
+    if !guest_claims_pane(hook.as_ref(), false) {
+        return Ok(());
+    }
     // Delegation markers do not cross the RPC boundary, so the guest filters
     // them. Normalizing also bounds the request size; the host applies the
     // capture setting.
-    let prompt = read_hook_input()
+    let prompt = hook
         .as_ref()
         .and_then(HookInput::prompt)
         .and_then(normalize_prompt);
     run_status_via_rpc(status, prompt)
+}
+
+/// Pane owner as tracked inside a sandbox guest.
+#[derive(serde::Serialize, Deserialize)]
+struct GuestPaneOwner {
+    owner: Option<AgentOwner>,
+    agent_session_id: Option<String>,
+}
+
+/// Sandbox guest processes are invisible to the host, so the guest applies
+/// the pane ownership rule itself, keeping the owner in a private
+/// guest-local file per RPC endpoint. Returns whether the hook may update
+/// the pane.
+fn guest_claims_pane(hook: Option<&HookInput>, registering: bool) -> bool {
+    let Some(path) = guest_owner_path() else {
+        return true;
+    };
+    let stored = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<GuestPaneOwner>(&text).ok());
+    let stored_session = stored
+        .as_ref()
+        .and_then(|stored| stored.agent_session_id.clone());
+    let caller = Caller::detect();
+    let Some(owner) = decide_owner(
+        stored.as_ref().and_then(|stored| stored.owner.as_ref()),
+        stored_session.as_deref(),
+        &caller,
+        hook,
+        claude_background_hook(),
+        AgentOwner::is_alive,
+    ) else {
+        debug!(
+            ?caller,
+            "ignoring status hook from a process that does not own the pane"
+        );
+        return false;
+    };
+    let hook_session = hook.and_then(HookInput::session_id).map(str::to_string);
+    let record = GuestPaneOwner {
+        owner,
+        agent_session_id: if registering {
+            hook_session
+        } else {
+            hook_session.or(stored_session)
+        },
+    };
+    if let Ok(text) = serde_json::to_vec(&record)
+        && let Err(error) = crate::util::write_atomic(&path, &text)
+    {
+        warn!(%error, "failed to record sandbox pane owner");
+    }
+    true
+}
+
+/// Owner file for this guest's RPC endpoint, in a directory only the
+/// current user can access.
+fn guest_owner_path() -> Option<std::path::PathBuf> {
+    use std::hash::{Hash, Hasher};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+
+    let port: u16 = std::env::var("WM_RPC_PORT").ok()?.parse().ok()?;
+    let token = std::env::var("WM_RPC_TOKEN").unwrap_or_default();
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let dir = std::env::temp_dir().join(format!("workmux-{uid}"));
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(&dir);
+    let metadata = std::fs::symlink_metadata(&dir).ok()?;
+    if !metadata.is_dir() || metadata.uid() != uid || metadata.permissions().mode() & 0o077 != 0 {
+        warn!(dir = %dir.display(), "refusing insecure sandbox owner directory");
+        return None;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (port, token).hash(&mut hasher);
+    Some(dir.join(format!("status-owner-{:016x}.json", hasher.finish())))
 }
 
 fn run_status_via_rpc(status: &str, prompt: Option<String>) -> Result<()> {
@@ -759,11 +944,153 @@ mod tests {
             prompt: None,
             remote: None,
             status_token: None,
+            owner: None,
         }
     }
 
     fn no_backend_signals() -> StatusBackendSignals {
         StatusBackendSignals::default()
+    }
+
+    fn process(pid: u32) -> AgentOwner {
+        AgentOwner {
+            pid,
+            started: format!("start-{pid}"),
+        }
+    }
+
+    fn session_hook(session_id: &str) -> HookInput {
+        parse_hook_input(&format!(r#"{{"session_id":"{session_id}"}}"#)).unwrap()
+    }
+
+    /// Decide for an agent pane owned by process 10 in session "outer".
+    fn decide(
+        owner: Option<&AgentOwner>,
+        caller: Caller,
+        hook: Option<&HookInput>,
+        owner_alive: bool,
+    ) -> Option<Option<AgentOwner>> {
+        decide_owner(owner, Some("outer"), &caller, hook, false, |_| owner_alive)
+    }
+
+    #[test]
+    fn unowned_pane_is_claimed_by_its_first_agent() {
+        assert_eq!(
+            decide(None, Caller::Agent(process(20)), None, true),
+            Some(Some(process(20)))
+        );
+        assert_eq!(decide(None, Caller::Unknown, None, true), Some(None));
+    }
+
+    #[test]
+    fn owner_keeps_updating_its_pane() {
+        let owner = process(10);
+        let hook = session_hook("after-clear");
+        assert_eq!(
+            decide(Some(&owner), Caller::Agent(process(10)), Some(&hook), true),
+            Some(Some(owner))
+        );
+    }
+
+    #[test]
+    fn agent_started_by_live_owner_is_refused() {
+        let owner = process(10);
+        let nested = session_hook("nested");
+        assert_eq!(
+            decide(
+                Some(&owner),
+                Caller::Agent(process(20)),
+                Some(&nested),
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            decide(Some(&owner), Caller::Agent(process(20)), None, true),
+            None
+        );
+        // A recycled PID is a different process.
+        let recycled = AgentOwner {
+            pid: 10,
+            started: "later".to_string(),
+        };
+        assert_eq!(
+            decide(Some(&owner), Caller::Agent(recycled), None, true),
+            None
+        );
+    }
+
+    #[test]
+    fn unidentified_hook_is_refused_while_owner_runs() {
+        let owner = process(10);
+        assert_eq!(decide(Some(&owner), Caller::Unknown, None, true), None);
+        assert_eq!(
+            decide(Some(&owner), Caller::Unknown, None, false),
+            Some(None)
+        );
+    }
+
+    #[test]
+    fn terminal_commands_keep_the_live_owner() {
+        let owner = process(10);
+        assert_eq!(
+            decide(Some(&owner), Caller::Terminal, None, true),
+            Some(Some(owner.clone()))
+        );
+        assert_eq!(
+            decide(Some(&owner), Caller::Terminal, None, false),
+            Some(None)
+        );
+    }
+
+    #[test]
+    fn exited_owner_hands_over_the_pane() {
+        let owner = process(10);
+        let hook = session_hook("next");
+        assert_eq!(
+            decide(Some(&owner), Caller::Agent(process(20)), Some(&hook), false),
+            Some(Some(process(20)))
+        );
+    }
+
+    #[test]
+    fn owner_session_in_another_process_keeps_the_owner() {
+        let owner = process(10);
+        let hook = session_hook("outer");
+        assert_eq!(
+            decide(Some(&owner), Caller::Agent(process(20)), Some(&hook), true),
+            Some(Some(owner))
+        );
+    }
+
+    #[test]
+    fn background_continuation_takes_over_with_transcript_lineage() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("outer.jsonl"),
+            r#"{"type":"continued-in","sessionId":"outer","continuedInSessionId":"next"}"#,
+        )
+        .unwrap();
+        let transcript = dir.path().join("next.jsonl");
+        std::fs::write(&transcript, "").unwrap();
+        let hook = parse_hook_input(&format!(
+            r#"{{"session_id":"next","transcript_path":"{}"}}"#,
+            transcript.display()
+        ))
+        .unwrap();
+        let owner = process(10);
+        let check = |background| {
+            decide_owner(
+                Some(&owner),
+                Some("outer"),
+                &Caller::Agent(process(20)),
+                Some(&hook),
+                background,
+                |_| true,
+            )
+        };
+        assert_eq!(check(true), Some(Some(process(20))));
+        assert_eq!(check(false), None);
     }
 
     #[test]

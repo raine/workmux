@@ -158,6 +158,12 @@ pub struct AgentState {
     /// still holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_token: Option<String>,
+
+    /// Agent process that owns the pane. While it runs, status hooks from
+    /// other processes, such as agents it started from tool calls, are
+    /// ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<crate::agent_owner::AgentOwner>,
 }
 
 impl AgentState {

@@ -422,6 +422,73 @@ def test_background_continuation_requires_transcript_lineage(
 
 
 @pytest.mark.tmux_only
+def test_nested_agent_hooks_do_not_change_pane_agent_status(
+    mux_server: TmuxEnvironment, workmux_exe_path: Path, mux_repo_path: Path
+):
+    """An agent started from the pane agent's tool call (`claude -p`, `codex
+    exec`) inherits TMUX_PANE, but its session hooks must not re-register the
+    pane or mark the pane agent done mid-turn. Once the pane agent exits, the
+    next agent in the pane takes it over."""
+    env = mux_server
+    branch_name = "feature-status-nested-agent"
+    window_name = get_window_name(branch_name)
+    write_workmux_config(mux_repo_path, panes=[{"focus": True}])
+    run_workmux_add(env, workmux_exe_path, mux_repo_path, branch_name)
+    wait_for_window_ready(env, window_name)
+
+    workmux = shlex.quote(str(workmux_exe_path))
+    nested_done = env.tmp_path / "nested-agent-finished"
+    release = env.tmp_path / "outer-agent-release"
+    next_done = env.tmp_path / "next-agent-finished"
+    # A stand-in agent named `claude` that fires its session hooks. The outer
+    # instance runs a nested instance through a tool shell, like a Bash tool
+    # call running `claude -p`, then keeps its turn open until released.
+    fake_agent = env.fake_bin_dir / "claude"
+    fake_agent.write_text(
+        "#!/bin/sh\n"
+        'session="$2"\n'
+        f'printf \'{{"session_id":"%s"}}\' "$session" | {workmux} register-agent\n'
+        f'printf \'{{"session_id":"%s"}}\' "$session" '
+        f"| {workmux} set-window-status working\n"
+        'if [ "$1" = outer ]; then\n'
+        f"  /bin/sh -c '/bin/sh {shlex.quote(str(fake_agent))} nested inner; true'\n"
+        f"  touch {shlex.quote(str(nested_done))}\n"
+        f"  while [ ! -e {shlex.quote(str(release))} ]; do sleep 0.1; done\n"
+        "else\n"
+        f'  printf \'{{"session_id":"%s"}}\' "$session" '
+        f"| {workmux} set-window-status done\n"
+        "fi\n"
+    )
+    command = make_env_script(
+        env,
+        f"/bin/sh {shlex.quote(str(fake_agent))} outer outer-session",
+        {"XDG_STATE_HOME": env.env["XDG_STATE_HOME"]},
+    )
+    env.send_keys(window_name, command)
+
+    assert poll_until(lambda: nested_done.exists(), timeout=10.0)
+    state_files = list_agent_state_files(env)
+    assert len(state_files) == 1
+    state = read_agent_state(state_files[0])
+    assert state["status"] == "working"
+    assert state["agent_session_id"] == "outer-session"
+
+    release.touch()
+    command = make_env_script(
+        env,
+        f"/bin/sh {shlex.quote(str(fake_agent))} next next-session; "
+        f"touch {shlex.quote(str(next_done))}",
+        {"XDG_STATE_HOME": env.env["XDG_STATE_HOME"]},
+    )
+    env.send_keys(window_name, command)
+
+    assert poll_until(lambda: next_done.exists(), timeout=10.0)
+    state = read_agent_state(list_agent_state_files(env)[0])
+    assert state["status"] == "done"
+    assert state["agent_session_id"] == "next-session"
+
+
+@pytest.mark.tmux_only
 def test_set_window_status_without_pane_identity_refuses_cwd_match(
     mux_server: TmuxEnvironment, workmux_exe_path: Path, mux_repo_path: Path
 ):

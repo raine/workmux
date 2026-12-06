@@ -321,6 +321,7 @@ impl StatusMirror {
                     None,
                     agent.prompt.as_deref(),
                     Some(update.clone()),
+                    None,
                 );
                 if agent.status.is_none() {
                     crate::state::persist_remote_update(
@@ -349,6 +350,7 @@ impl StatusMirror {
                 &self.config,
                 mux,
                 &self.pane_id,
+                None,
                 None,
                 None,
                 None,

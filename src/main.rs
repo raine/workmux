@@ -1,6 +1,7 @@
 mod agent_display;
 mod agent_error;
 mod agent_identity;
+mod agent_owner;
 mod agent_setup;
 mod agent_staleness;
 mod claude;

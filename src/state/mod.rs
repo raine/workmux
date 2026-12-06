@@ -15,6 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::warn;
 
 use crate::agent_identity::classify_agent_kind;
+use crate::agent_owner::AgentOwner;
 use crate::multiplexer::{AgentStatus, LivePaneSnapshot, Multiplexer, RemoteRef};
 
 pub use store::StateStore;
@@ -78,6 +79,7 @@ pub fn persist_agent_update(
     title_override: Option<String>,
     agent_session_id: Option<String>,
     prompt: PromptUpdate,
+    owner: Option<AgentOwner>,
 ) -> Option<StatusTransition> {
     if status == Some(AgentStatus::Working) && mux.name() == "tmux" {
         let tmux = crate::multiplexer::TmuxBackend::for_socket(&mux.instance_id());
@@ -94,6 +96,7 @@ pub fn persist_agent_update(
         prompt,
         true,
         None,
+        owner,
     )
 }
 
@@ -106,7 +109,17 @@ pub fn persist_remote_update(
     update: RemoteUpdate,
     prompt: PromptUpdate,
 ) {
-    persist_agent_snapshot(mux, pane_id, status, None, None, prompt, true, Some(update));
+    persist_agent_snapshot(
+        mux,
+        pane_id,
+        status,
+        None,
+        None,
+        prompt,
+        true,
+        Some(update),
+        None,
+    );
 }
 
 /// Register a local pane relaying a remote workspace pane, with no status.
@@ -120,6 +133,7 @@ pub fn persist_remote_registration(mux: &dyn Multiplexer, pane_id: &str, update:
         PromptUpdate::Keep,
         false,
         Some(update),
+        None,
     );
 }
 
@@ -133,6 +147,7 @@ pub fn persist_agent_registration(
     pane_id: &str,
     agent_session_id: Option<String>,
     prompt: PromptUpdate,
+    owner: Option<AgentOwner>,
 ) {
     persist_agent_snapshot(
         mux,
@@ -143,6 +158,7 @@ pub fn persist_agent_registration(
         prompt,
         false,
         None,
+        owner,
     );
 }
 
@@ -171,6 +187,44 @@ pub fn clear_agent_status(mux: &dyn Multiplexer, pane_id: &str, clear_prompt: bo
     }
 }
 
+/// Whether `state` was recorded for the pane process `live_pid` of the
+/// current server boot. Only tmux pane PIDs and server lifecycles form a
+/// stable identity; other backends match on the pane key alone.
+fn same_incarnation(state: &AgentState, live_pid: u32, boot_id: Option<&str>) -> bool {
+    state.pane_key.backend != "tmux"
+        || (state.pane_pid == live_pid
+            && state
+                .boot_id
+                .as_deref()
+                .zip(boot_id)
+                .is_some_and(|(stored, current)| store::same_server_boot("tmux", stored, current)))
+}
+
+/// The stored record for `pane_id`, which may have been left by an earlier
+/// process or server in a recycled tmux pane: see [`is_current_record`].
+pub fn stored_agent(mux: &dyn Multiplexer, pane_id: &str) -> Option<AgentState> {
+    let pane_key = PaneKey {
+        backend: mux.name().to_string(),
+        instance: mux.instance_id(),
+        pane_id: pane_id.to_string(),
+    };
+    StateStore::new().ok()?.get_agent(&pane_key).ok().flatten()
+}
+
+/// Whether `state` belongs to the process currently in its pane.
+pub fn is_current_record(mux: &dyn Multiplexer, state: &AgentState) -> bool {
+    if state.pane_key.backend != "tmux" {
+        return true;
+    }
+    let Ok(Some(snapshot)) = mux.get_live_pane_snapshot(&state.pane_key.pane_id) else {
+        return false;
+    };
+    snapshot
+        .pane
+        .pid
+        .is_some_and(|pid| same_incarnation(state, pid, snapshot.boot_id.as_deref()))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn persist_agent_snapshot(
     mux: &dyn Multiplexer,
@@ -181,6 +235,7 @@ fn persist_agent_snapshot(
     prompt: PromptUpdate,
     preserve_existing: bool,
     remote: Option<RemoteUpdate>,
+    owner: Option<AgentOwner>,
 ) -> Option<StatusTransition> {
     let Ok(store) = StateStore::new() else {
         return None;
@@ -220,6 +275,7 @@ fn persist_agent_snapshot(
                     prompt.clone(),
                     preserve_existing,
                     remote.clone(),
+                    owner.clone(),
                 ))
             })? {
                 return Ok(transition);
@@ -245,6 +301,7 @@ fn persist_agent_snapshot_locked(
     prompt: PromptUpdate,
     preserve_existing: bool,
     remote: Option<RemoteUpdate>,
+    owner: Option<AgentOwner>,
 ) -> Option<StatusTransition> {
     let pane_id = &pane_key.pane_id;
     let now = SystemTime::now()
@@ -280,17 +337,11 @@ fn persist_agent_snapshot_locked(
     // Other backends retain their established pane-key merge behavior.
     let existing = preserve_existing
         .then(|| {
-            store.get_agent(&pane_key).ok().flatten().filter(|state| {
-                pane_key.backend != "tmux"
-                    || (state.pane_pid == live_pid
-                        && state
-                            .boot_id
-                            .as_deref()
-                            .zip(boot_id.as_deref())
-                            .is_some_and(|(stored, current)| {
-                                store::same_server_boot("tmux", stored, current)
-                            }))
-            })
+            store
+                .get_agent(&pane_key)
+                .ok()
+                .flatten()
+                .filter(|state| same_incarnation(state, live_pid, boot_id.as_deref()))
         })
         .flatten();
 
@@ -346,6 +397,7 @@ fn persist_agent_snapshot_locked(
     });
 
     let prompt = resolve_prompt(prompt, existing.as_ref());
+    let owner = owner.or_else(|| existing.as_ref().and_then(|state| state.owner.clone()));
 
     // Snapshot the live title for classification before the resolved
     // `pane_title` consumes `live_info.title`.
@@ -406,6 +458,7 @@ fn persist_agent_snapshot_locked(
         prompt,
         remote,
         status_token,
+        owner,
     };
 
     if let Err(error) = store.upsert_agent_locked(&state) {
@@ -506,6 +559,7 @@ mod tests {
             PromptUpdate::Keep,
             true,
             None,
+            None,
         )
     }
 
@@ -536,6 +590,33 @@ mod tests {
         let done = report(&store, 7, AgentStatus::Done).unwrap();
         assert_eq!(done.previous, Some(AgentStatus::Waiting));
         assert_ne!(done.token, waiting.token);
+    }
+
+    #[test]
+    fn owner_is_kept_until_the_pane_is_recycled() {
+        let (store, _dir) = temp_store();
+        let owner = crate::agent_owner::AgentOwner {
+            pid: 70,
+            started: "start".into(),
+        };
+        let persist = |pid, owner| {
+            persist_agent_snapshot_locked(
+                &store,
+                default_pane_key(),
+                snapshot(pid),
+                Some(AgentStatus::Working),
+                None,
+                None,
+                PromptUpdate::Keep,
+                true,
+                None,
+                owner,
+            );
+            store.get_agent(&default_pane_key()).unwrap().unwrap().owner
+        };
+        assert_eq!(persist(7, Some(owner.clone())), Some(owner.clone()));
+        assert_eq!(persist(7, None), Some(owner));
+        assert_eq!(persist(8, None), None);
     }
 
     #[test]
@@ -571,6 +652,7 @@ mod tests {
             PromptUpdate::Keep,
             true,
             None,
+            None,
         );
         assert_eq!(title_only, None);
         assert_eq!(stored_token(&store), token);
@@ -584,6 +666,7 @@ mod tests {
             None,
             PromptUpdate::Clear,
             false,
+            None,
             None,
         );
         assert_eq!(registration, None);
