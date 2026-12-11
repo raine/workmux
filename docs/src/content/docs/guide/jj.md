@@ -69,7 +69,7 @@ Pre-merge hooks run after bookmark preparation and before integration. If the ma
 
 Merge refuses work that jj recorded with unresolved conflicts, a conflicted bookmark, or divergent changes, and explains how to fix it. Merge and squash conflicts leave the target unchanged. Rebase conflicts remain in the workspace for you to resolve. Follow the error's instructions, inspect `jj status`, resolve the conflicts, and retry.
 
-A workspace whose commits were rewritten from another workspace is stale. workmux updates it before using it, snapshotting its files first. Edits made to a stale workspace before that update end up in a divergent commit; merge refuses until you keep one version.
+A workspace whose commits were rewritten from another workspace is stale. workmux updates it before using it, snapshotting its files first. Edits made to a stale workspace before that update end up in a divergent commit; merge refuses until you keep one version. Only mutable commits are checked: divergent commits that are already immutable, for example in the base branch's history, do not block merge or remove.
 
 After `--squash --keep`, rebase the kept workspace before continuing:
 

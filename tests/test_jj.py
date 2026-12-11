@@ -520,6 +520,78 @@ def test_merge_rejects_divergent_workspace(mux_server, jj_repo, wm):
     )
 
 
+def make_divergent(env: MuxEnvironment, path: Path, name: str) -> list[str]:
+    """Rewrite the working-copy commit twice concurrently; return both versions."""
+    (path / name).write_text(name + "\n")
+    jj(env, path, "describe", "-m", name)
+    op = jj(env, path, "op", "log", "--no-graph", "--limit", "1", "-T", "id")
+    jj(env, path, "describe", "-m", name + " (v1)")
+    jj(env, path, "--at-op", op, "describe", "-m", name + " (v2)")
+    versions = jj(
+        env,
+        path,
+        "log",
+        "--no-graph",
+        "-r",
+        f"divergent() & files({name})",
+        "-T",
+        'commit_id ++ "\\n"',
+    ).split()
+    assert len(versions) == 2
+    return versions
+
+
+def make_immutable_divergent_main(env: MuxEnvironment, repo: Path):
+    versions = make_divergent(env, repo, "duplicated")
+    jj(env, repo, "new", *versions, "-m", "merge both")
+    jj(env, repo, "bookmark", "set", "main", "-r", "@")
+    jj(
+        env,
+        repo,
+        "config",
+        "set",
+        "--repo",
+        'revset-aliases."immutable_heads()"',
+        "main",
+    )
+    jj(env, repo, "new", "main")
+    assert jj(env, repo, "log", "--no-graph", "-r", "::main & divergent()")
+    assert not jj(
+        env, repo, "log", "--no-graph", "-r", "::main & divergent() & mutable()"
+    )
+
+
+@pytest.mark.parametrize("command", ["remove", "merge"])
+def test_immutable_divergence_in_base_is_ignored(mux_server, jj_repo, wm, command):
+    make_immutable_divergent_main(mux_server, jj_repo)
+    wm("add feature --background")
+    workspace = get_worktree_path(jj_repo, "feature")
+    if command == "merge":
+        commit(mux_server, workspace, "feature-change")
+    wm(f"{command} feature")
+    assert_cleaned(mux_server, jj_repo, "feature")
+    if command == "merge":
+        assert (
+            jj(mux_server, jj_repo, "file", "show", "-r", "main", "feature-change")
+            == "feature-change"
+        )
+
+
+@pytest.mark.parametrize("command", ["remove", "merge"])
+def test_own_divergence_is_refused_despite_immutable_base(
+    mux_server, jj_repo, wm, command
+):
+    make_immutable_divergent_main(mux_server, jj_repo)
+    wm("add feature --background")
+    workspace = get_worktree_path(jj_repo, "feature")
+    make_divergent(mux_server, workspace, "own")
+    target = revision(mux_server, jj_repo, "main")
+    result = wm(f"{command} feature", expect_fail=True)
+    assert "divergent" in result.stderr
+    assert revision(mux_server, jj_repo, "main") == target
+    assert workspace.exists()
+
+
 def test_symlinked_ignored_directory_is_not_snapshotted(mux_server, jj_repo, wm):
     write_workmux_config(
         jj_repo, panes=[{"command": "sleep 600"}], files={"symlink": ["node_modules"]}

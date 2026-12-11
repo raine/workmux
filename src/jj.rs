@@ -390,7 +390,8 @@ pub fn check_removal(path: &Path, bookmark: &str, keep: bool) -> Result<()> {
         "({} | (@ ~ (empty() & description(exact:\"\") ~ merges())))",
         tip.commit
     );
-    if non_empty(path, &format!("::{history} & divergent()"))? {
+    // Immutable divergent commits are already in the base and cannot be fixed.
+    if non_empty(path, &format!("::{history} & divergent() & mutable()"))? {
         bail!("Workspace has divergent changes");
     }
     if keep {
@@ -493,9 +494,10 @@ pub fn prepare_merge(request: &MergeRequest<'_>) -> Result<()> {
     } = *request;
 
     let tip = workspace_tip(workspace_root)?;
+    // Immutable divergent commits are already in the base and cannot be fixed.
     let divergent = log(
         workspace_root,
-        &format!("(::{} | @) & divergent()", tip.commit),
+        &format!("(::{} | @) & divergent() & mutable()", tip.commit),
         r#"commit_id.short() ++ "\n""#,
     )?;
     if !divergent.is_empty() {
