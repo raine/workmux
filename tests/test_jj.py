@@ -627,3 +627,63 @@ def test_remote_branch_is_rejected_without_fetching(mux_server, jj_repo, wm):
     result = wm("add origin/feature --background", expect_fail=True)
     assert "not supported in jj" in result.stderr
     assert "Failed to fetch" not in result.stderr
+
+
+def push_main(env: MuxEnvironment, repo: Path):
+    """Publish the local `main` bookmark as `main@origin`."""
+    remote = env.tmp_path / "remote.git"
+    if not remote.exists():
+        env.run_command(["git", "init", "--bare", str(remote)])
+        jj(env, repo, "git", "remote", "add", "origin", str(remote))
+    env.run_command(["git", "push", "origin", "main"], cwd=repo)
+    jj(env, repo, "git", "fetch", "--remote", "origin")
+
+
+def test_remove_empty_workspace_on_remote_bookmark(mux_server, jj_repo, wm):
+    push_main(mux_server, jj_repo)
+    wm("add feature --headless --base main@origin")
+    workspace = get_worktree_path(jj_repo, "feature")
+    assert revision(mux_server, workspace, "@-") == revision(
+        mux_server, jj_repo, "main@origin"
+    )
+    wm("remove feature")
+    assert_cleaned(mux_server, jj_repo, "feature")
+
+
+def test_remove_refuses_work_missing_from_remote_bookmark(mux_server, jj_repo, wm):
+    push_main(mux_server, jj_repo)
+    wm("add feature --headless --base main@origin")
+    workspace = get_worktree_path(jj_repo, "feature")
+    commit(mux_server, workspace, "unpushed")
+    # The local bookmark has the commit; the remote bookmark does not.
+    jj(mux_server, jj_repo, "bookmark", "set", "main", "-r", "feature@-")
+    result = wm("remove feature", expect_fail=True)
+    assert "not merged into 'main@origin'" in result.stderr
+    assert (workspace / "unpushed").is_file()
+
+
+def test_rebase_onto_remote_bookmark(mux_server, jj_repo, wm):
+    push_main(mux_server, jj_repo)
+    wm("add feature --headless --base main@origin")
+    workspace = get_worktree_path(jj_repo, "feature")
+    commit(mux_server, workspace, "source")
+    commit(mux_server, jj_repo, "remote-change")
+    jj(mux_server, jj_repo, "bookmark", "set", "main", "-r", "@-")
+    push_main(mux_server, jj_repo)
+    # Move the local bookmark ahead so it differs from the remote bookmark.
+    commit(mux_server, jj_repo, "local-only")
+    jj(mux_server, jj_repo, "bookmark", "set", "main", "-r", "@-")
+    wm("rebase feature")
+    assert (workspace / "source").is_file()
+    assert (workspace / "remote-change").is_file()
+    assert not (workspace / "local-only").exists()
+    assert jj(
+        mux_server,
+        workspace,
+        "log",
+        "--no-graph",
+        "-r",
+        "feature- & main@origin",
+        "-T",
+        "commit_id",
+    )

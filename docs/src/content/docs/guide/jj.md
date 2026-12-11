@@ -77,13 +77,13 @@ After `--squash --keep`, rebase the kept workspace before continuing:
 jj rebase -b @ -d main
 ```
 
-Replace `main` with your merge target. To rebase without merging or cleanup, use `workmux rebase [name]`; it rebases the workspace onto its saved local base or the configured main branch.
+Replace `main` with your merge target. To rebase without merging or cleanup, use `workmux rebase [name]`; it rebases the workspace onto its saved base or the configured main branch. The saved base can be a local bookmark or a remote bookmark such as `main@origin`.
 
 ## Cleanup
 
 A successful merge removes the workspace directory, forgets the jj workspace, deletes its bookmark, and closes its managed terminal window unless you use `--keep`.
 
-`workmux remove [name]` checks that your workspace's commits are reachable from its base bookmark, even if the working copy is immutable. It refuses unsaved changes and does not require the workspace bookmark to still exist. `--keep-branch` can retain unmerged commits by advancing the workspace bookmark. If you moved the bookmark to unrelated history, workmux leaves it there.
+`workmux remove [name]` checks that your workspace's commits are reachable from its base bookmark, even if the working copy is immutable. For a workspace created with `--base main@origin`, the base is the remote bookmark, so run `jj git fetch` after your work is pushed and merged. It refuses unsaved changes and does not require the workspace bookmark to still exist. `--keep-branch` can retain unmerged commits by advancing the workspace bookmark. If you moved the bookmark to unrelated history, workmux leaves it there.
 
 A successful `merge --squash` cleans up immediately. After `merge --squash --keep`, the original commits are not ancestors of the squashed result, so a later `remove` can refuse. Check the target's contents before using `remove --force`. Force discards the workspace without checking integration or advancing its bookmark.
 
