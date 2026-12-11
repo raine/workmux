@@ -113,11 +113,14 @@ just pyright     # Type check Python tests
 ### Run checks on a Linux worker
 
 With rroute installed on both machines and a configured Linux worker, set
-`RROUTE_HOST` to its SSH host or alias. The worker needs Checkle, Rust with
-Clippy and rustfmt, Python with venv support, and Node.js 22.12 or later with
-npm on the worker's login-shell path. Set up dependencies from the root of
-each worktree. If the default Rust toolchain is unavailable, uncomment the
-`rustup override set` line and select a toolchain installed on the worker.
+`RROUTE_HOST` to its SSH host or alias. The worker's non-login PATH must
+provide Checkle, Rust with Clippy and rustfmt, Python with venv support, and
+Node.js 22.12 or later with npm. The docs check also needs Node.js 22.12 or
+later on the worker's Bash login-shell PATH.
+
+Set up dependencies from the root of each worktree. If the default Rust
+toolchain is unavailable, uncomment the `rustup override set` line and select
+a toolchain installed on the worker.
 
 ```bash
 export RROUTE_HOST=linux-builder
@@ -144,14 +147,15 @@ Use the same exclusions for other uploads to this mirror. Repeat setup when
 dependencies change or the mirror is recreated.
 
 ```bash
-just check          # Try the worker when RROUTE_HOST is set
-RROUTE=0 just check  # Run locally
-RROUTE=1 just check  # Require the worker
+RROUTE=auto just check  # Default. Try the worker when RROUTE_HOST is set
+RROUTE=0 just check     # Run locally
+RROUTE=1 just check     # Require the worker
 ```
 
-Remote checks copy their logs back to `.remote-check-logs/` in the checkout,
-including when a check fails. If a run stops before a check starts, its log
-can be from an earlier run. Local checks write to `target/check-logs/`.
+Remote checks require an up-to-date `Cargo.lock`. They copy their logs back to
+`.remote-check-logs/` in the checkout, including when a check fails. If a run
+stops before a check starts, its log can be from an earlier run. Local checks
+write to `target/check-logs/`.
 
 `just check-ci` runs the same checks and verifies tracked changes in the
 original checkout. `just itest` runs locally.

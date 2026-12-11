@@ -13,7 +13,14 @@ command = ["ruff", "format", "tests", "--check", "--quiet"]
 [[check]]
 name = "unit-tests"
 mode = "cargo"
-command = ["cargo", "test", "--bin", "workmux", "--message-format=json"]
+command = ["bash", "-euc", '''
+args=(test --bin workmux --message-format=json)
+# check-ci checks tracked changes in the original checkout.
+if [[ ${RROUTE_SIDE-} == remote ]]; then
+    args+=(--locked)
+fi
+exec cargo "${args[@]}"
+''']
 
 [[check]]
 name = "status-plugin-tests"

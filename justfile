@@ -11,6 +11,10 @@ default:
 check:
     #!/usr/bin/env bash
     set -euo pipefail
+    case ${RROUTE-} in
+        ""|auto|0|1) ;;
+        *) echo "RROUTE must be 0, 1, or auto" >&2; exit 2 ;;
+    esac
     if [[ -z ${RROUTE_SIDE-} && ${RROUTE-} != 0 ]]; then
         if [[ ${RROUTE-} == 1 ]] || { [[ -n ${RROUTE_HOST-} ]] && command -v rroute >/dev/null; }; then
             exec rroute run check
