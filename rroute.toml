@@ -1,12 +1,11 @@
 [routes.check]
 argv = ["checkle", "run", "all"]
 remote_argv = ["bash", "-euc", '''
-mkdir -p .remote-check-logs
 if [[ ! -r tests/venv/bin/activate ]]; then
     echo 'Worker dependencies are missing. Follow "Run checks on a Linux worker" in CONTRIBUTING.md.' >&2
     exit 1
 fi
-PATH="$PWD/tests/venv/bin:$PATH" exec checkle run all --log-dir .remote-check-logs "$@"
+PATH="$PWD/tests/venv/bin:$PATH" exec checkle --log-dir .remote-check-logs run all "$@"
 ''', "workmux-check"]
 cwd = "root"
 excludes = ["history", "tests/venv", "docs/node_modules", ".remote-check-logs"]

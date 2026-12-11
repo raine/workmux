@@ -152,10 +152,12 @@ RROUTE=0 just check     # Run locally
 RROUTE=1 just check     # Require the worker
 ```
 
-Remote checks require an up-to-date `Cargo.lock`. They copy their logs back to
-`.remote-check-logs/` in the checkout, including when a check fails. If a run
-stops before a check starts, its log can be from an earlier run. Local checks
-write to `target/check-logs/`.
+Remote checks require an up-to-date `Cargo.lock`. The route pulls only
+`.remote-check-logs/` into the checkout, including when a check fails. If you
+pass a different `--log-dir` to `rroute run check` after `--` on a remote run,
+retrieve those logs from the worker yourself. If a run stops before a check
+starts, its log can be from an earlier run. Local checks write to
+`target/check-logs/` by default.
 
 `just check-ci` runs the same checks and verifies tracked changes in the
 original checkout. `just itest` runs locally.
