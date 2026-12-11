@@ -122,7 +122,7 @@ each worktree. If the default Rust toolchain is unavailable, uncomment the
 ```bash
 export RROUTE_HOST=linux-builder
 RROUTE=1 rroute exec --exclude history --exclude tests/venv \
-  --exclude docs/node_modules -- bash -euc '
+  --exclude docs/node_modules --exclude .remote-check-logs -- bash -euc '
     # If needed, select a toolchain installed on this worker.
     # rustup override set 1.98.1
     python3 -m venv tests/venv
@@ -148,6 +148,10 @@ just check          # Try the worker when RROUTE_HOST is set
 RROUTE=0 just check  # Run locally
 RROUTE=1 just check  # Require the worker
 ```
+
+Remote checks copy their logs back to `.remote-check-logs/` in the checkout,
+including when a check fails. If a run stops before a check starts, its log
+can be from an earlier run. Local checks write to `target/check-logs/`.
 
 `just check-ci` runs the same checks and verifies tracked changes in the
 original checkout. `just itest` runs locally.

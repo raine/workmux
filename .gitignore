@@ -3,6 +3,9 @@
 **/*.rs.bk
 *.pdb
 
+# Remote checks
+/.remote-check-logs/
+
 # mac
 .DS_Store
 
