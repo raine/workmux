@@ -1,0 +1,6 @@
+[routes.check]
+argv = ["checkle", "run", "all"]
+remote_argv = ["bash", "-c", 'PATH="$PWD/tests/venv/bin:$PATH" exec checkle run all "$@"', "workmux-check"]
+cwd = "root"
+excludes = ["history", "tests/venv", "docs/node_modules"]
+pull = ["target/check-logs/"]

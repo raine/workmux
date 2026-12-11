@@ -9,7 +9,14 @@ default:
 
 # Run project checks through checkle
 check:
-    checkle run all
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ -z ${RROUTE_SIDE-} && ${RROUTE-} != 0 ]]; then
+        if [[ ${RROUTE-} == 1 ]] || { [[ -n ${RROUTE_HOST-} ]] && command -v rroute >/dev/null; }; then
+            exec rroute run check
+        fi
+    fi
+    exec checkle run all
 
 # Run check and fail if there are uncommitted changes for CI
 check-ci: check

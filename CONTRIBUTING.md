@@ -110,6 +110,48 @@ just ruff-check  # Lint Python tests
 just pyright     # Type check Python tests
 ```
 
+### Run checks on a Linux worker
+
+With rroute installed on both machines and a configured Linux worker, set
+`RROUTE_HOST` to its SSH host or alias. The worker needs Checkle, Rust with
+Clippy and rustfmt, Python with venv support, and Node.js 22.12 or later with
+npm on the worker's login-shell path. Set up dependencies from the root of
+each worktree. If the default Rust toolchain is unavailable, uncomment the
+`rustup override set` line and select a toolchain installed on the worker.
+
+```bash
+export RROUTE_HOST=linux-builder
+RROUTE=1 rroute exec --exclude history --exclude tests/venv \
+  --exclude docs/node_modules -- bash -euc '
+    # If needed, select a toolchain installed on this worker.
+    # rustup override set 1.98.1
+    python3 -m venv tests/venv
+    tests/venv/bin/python -m pip install -r tests/requirements.txt pyright "ruff==0.14.4"
+    bun_version=1.3.14
+    if [[ $(tests/venv/bin/bun --version 2>/dev/null) != "$bun_version" ]]; then
+      npm install --prefix tests/venv --no-save --ignore-scripts "bun@$bun_version"
+      (cd tests/venv/node_modules/bun && node install.js)
+      ln -sfn ../node_modules/.bin/bun tests/venv/bin/bun
+    fi
+    export PATH="$PWD/tests/venv/bin:$PATH"
+    cd docs
+    bun install --frozen-lockfile
+  '
+```
+
+The check route preserves the Linux venv and docs dependencies across uploads.
+Use the same exclusions for other uploads to this mirror. Repeat setup when
+dependencies change or the mirror is recreated.
+
+```bash
+just check          # Try the worker when RROUTE_HOST is set
+RROUTE=0 just check  # Run locally
+RROUTE=1 just check  # Require the worker
+```
+
+`just check-ci` runs the same checks and verifies tracked changes in the
+original checkout. `just itest` runs locally.
+
 ## Pull request guidelines
 
 1. **Discuss first**: For large or complex changes, open an issue or discussion
