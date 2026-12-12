@@ -23,6 +23,7 @@ enum MouseTarget {
     Tab(DashboardTab),
     Row(usize),
     Preview,
+    Usage,
     Diff,
     DiffFile(usize),
     Action(Action),
@@ -138,6 +139,7 @@ fn open_row_context(app: &mut App, target: MouseTarget, column: u16, row: u16) -
             app.select_worktree(index);
             (RowContextKind::Worktree, worktree_context_commands())
         }
+        DashboardTab::Usage => return false,
     };
     app.last_mouse_row_click = None;
     app.pending_row_context = Some(RowContextMenu {
@@ -251,7 +253,7 @@ fn has_modal(app: &App) -> bool {
 fn activate_target(app: &mut App, target: MouseTarget) -> bool {
     match target {
         MouseTarget::Tab(tab) if tab != app.active_tab => {
-            app.switch_tab();
+            app.select_tab(tab);
             false
         }
         MouseTarget::Row(index) => {
@@ -273,6 +275,7 @@ fn activate_target(app: &mut App, target: MouseTarget) -> bool {
                         return apply_action(app, Action::JumpToSelectedWorktree);
                     }
                 }
+                DashboardTab::Usage => {}
             }
             false
         }
@@ -310,6 +313,7 @@ fn row_id(app: &App, index: usize) -> Option<MouseRowId> {
             .worktrees
             .get(index)
             .map(|worktree| MouseRowId::Worktree(worktree.path.clone())),
+        DashboardTab::Usage => None,
     }
 }
 
@@ -343,6 +347,10 @@ fn scroll_target(app: &mut App, target: MouseTarget, down: bool) -> bool {
             });
             false
         }
+        MouseTarget::Usage => {
+            app.usage.scroll_by(down, SCROLL_LINES);
+            false
+        }
         MouseTarget::Diff | MouseTarget::DiffFile(_) => {
             scroll_diff(app, down);
             false
@@ -365,6 +373,7 @@ fn scroll_target(app: &mut App, target: MouseTarget, down: bool) -> bool {
                         app.select_worktree(index);
                     }
                 }
+                DashboardTab::Usage => app.usage.scroll_by(down, SCROLL_LINES),
             }
             false
         }
@@ -413,32 +422,42 @@ fn dashboard_target_at(app: &App, column: u16, row: u16) -> MouseTarget {
     let offset = match app.active_tab {
         DashboardTab::Agents => app.table_state.offset(),
         DashboardTab::Worktrees => app.worktree_table_state.offset(),
+        DashboardTab::Usage => 0,
     };
     let count = match app.active_tab {
         DashboardTab::Agents => app.agents.len(),
         DashboardTab::Worktrees => app.worktrees.len(),
+        DashboardTab::Usage => 0,
     };
     dashboard_surface_target(
-        area,
-        app.mux.supports_preview(),
-        app.preview_size,
-        app.config.dashboard.layout.unwrap_or_default(),
-        offset,
-        count,
+        &SurfaceLayout {
+            area,
+            active_tab: app.active_tab,
+            has_usage_tab: app.has_usage_tab(),
+            supports_preview: app.mux.supports_preview(),
+            preview_size: app.preview_size,
+            layout: app.config.dashboard.layout.unwrap_or_default(),
+            offset,
+            count,
+        },
         (column, row),
     )
 }
 
-fn dashboard_surface_target(
+struct SurfaceLayout {
     area: Rect,
+    active_tab: DashboardTab,
+    has_usage_tab: bool,
     supports_preview: bool,
     preview_size: u8,
     layout: DashboardLayout,
     offset: usize,
     count: usize,
-    position: (u16, u16),
-) -> MouseTarget {
+}
+
+fn dashboard_surface_target(surface: &SurfaceLayout, position: (u16, u16)) -> MouseTarget {
     let (column, row) = position;
+    let area = surface.area;
     let outer = dashboard_outer_areas(area);
     if row == outer[0].y {
         if (area.x + 2..area.x + 8).contains(&column) {
@@ -447,15 +466,30 @@ fn dashboard_surface_target(
         if (area.x + 11..area.x + 20).contains(&column) {
             return MouseTarget::Tab(DashboardTab::Worktrees);
         }
+        if surface.has_usage_tab && (area.x + 23..area.x + 28).contains(&column) {
+            return MouseTarget::Tab(DashboardTab::Usage);
+        }
     }
 
-    let (table_area, preview_area) =
-        dashboard_content_areas(outer[1], supports_preview, preview_size, layout);
+    if surface.active_tab == DashboardTab::Usage {
+        return if contains(outer[1], column, row) {
+            MouseTarget::Usage
+        } else {
+            MouseTarget::None
+        };
+    }
+
+    let (table_area, preview_area) = dashboard_content_areas(
+        outer[1],
+        surface.supports_preview,
+        surface.preview_size,
+        surface.layout,
+    );
     if contains(table_area, column, row) {
         let body_y = table_area.y.saturating_add(TABLE_HEADER_HEIGHT);
         if row >= body_y {
-            let index = offset + usize::from(row - body_y);
-            if index < count {
+            let index = surface.offset + usize::from(row - body_y);
+            if index < surface.count {
                 return MouseTarget::Row(index);
             }
         }
@@ -510,6 +544,7 @@ fn dashboard_footer_target(app: &App, column: u16) -> MouseTarget {
         DashboardTab::Worktrees => {
             footer_target_at(footer.x + 2, column, &worktree_footer_items(app))
         }
+        DashboardTab::Usage => footer_target_at(footer.x + 2, column, &usage_footer_items()),
     }
 }
 
@@ -641,11 +676,22 @@ fn worktree_footer_items(app: &App) -> Vec<FooterItem> {
             Action::EnterFilterMode,
         ));
     }
+    let next_tab = DashboardTab::Worktrees.next(app.has_usage_tab()).label();
     items.extend([
-        FooterItem::action("Tab Agents", Action::SwitchTab),
+        FooterItem::action(format!("Tab {next_tab}"), Action::SwitchTab),
         FooterItem::action("q Quit", Action::Quit),
     ]);
     items
+}
+
+fn usage_footer_items() -> Vec<FooterItem> {
+    vec![
+        FooterItem::label("j/k Scroll"),
+        FooterItem::label("PgUp/PgDn Page"),
+        FooterItem::action("r Refresh", Action::RefreshUsage),
+        FooterItem::action("Tab Agents", Action::SwitchTab),
+        FooterItem::action("q Quit", Action::Quit),
+    ]
 }
 
 fn diff_target_at(area: Rect, diff: &super::diff::DiffView, column: u16, row: u16) -> MouseTarget {
@@ -847,49 +893,110 @@ mod tests {
 
     #[test]
     fn dashboard_tabs_and_visible_rows_are_hit_tested() {
-        let area = Rect::new(0, 0, 100, 24);
+        let surface = SurfaceLayout {
+            area: Rect::new(0, 0, 100, 24),
+            active_tab: DashboardTab::Agents,
+            has_usage_tab: false,
+            supports_preview: true,
+            preview_size: 40,
+            layout: DashboardLayout::Stacked,
+            offset: 7,
+            count: 20,
+        };
 
         assert_eq!(
-            dashboard_surface_target(area, true, 40, DashboardLayout::Stacked, 7, 20, (3, 0)),
+            dashboard_surface_target(&surface, (3, 0)),
             MouseTarget::Tab(DashboardTab::Agents)
         );
         assert_eq!(
-            dashboard_surface_target(area, true, 40, DashboardLayout::Stacked, 7, 20, (12, 0)),
+            dashboard_surface_target(&surface, (12, 0)),
             MouseTarget::Tab(DashboardTab::Worktrees)
         );
         assert_eq!(
-            dashboard_surface_target(area, true, 40, DashboardLayout::Stacked, 7, 20, (4, 3)),
+            dashboard_surface_target(&surface, (24, 0)),
+            MouseTarget::None
+        );
+        assert_eq!(
+            dashboard_surface_target(&surface, (4, 3)),
             MouseTarget::Row(7)
+        );
+
+        let with_usage = SurfaceLayout {
+            has_usage_tab: true,
+            ..surface
+        };
+        assert_eq!(
+            dashboard_surface_target(&with_usage, (23, 0)),
+            MouseTarget::Tab(DashboardTab::Usage)
+        );
+        assert_eq!(
+            dashboard_surface_target(&with_usage, (27, 0)),
+            MouseTarget::Tab(DashboardTab::Usage)
+        );
+        assert_eq!(
+            dashboard_surface_target(&with_usage, (28, 0)),
+            MouseTarget::None
+        );
+
+        let on_usage = SurfaceLayout {
+            active_tab: DashboardTab::Usage,
+            ..with_usage
+        };
+        assert_eq!(
+            dashboard_surface_target(&on_usage, (10, 5)),
+            MouseTarget::Usage
         );
     }
 
     #[test]
     fn dashboard_preview_is_a_distinct_scroll_target() {
-        let area = Rect::new(0, 0, 100, 24);
+        let surface = SurfaceLayout {
+            area: Rect::new(0, 0, 100, 24),
+            active_tab: DashboardTab::Agents,
+            has_usage_tab: false,
+            supports_preview: true,
+            preview_size: 50,
+            layout: DashboardLayout::Stacked,
+            offset: 0,
+            count: 10,
+        };
 
         assert_eq!(
-            dashboard_surface_target(area, true, 50, DashboardLayout::Stacked, 0, 10, (20, 18)),
+            dashboard_surface_target(&surface, (20, 18)),
             MouseTarget::Preview
         );
     }
 
     #[test]
     fn side_by_side_preview_and_rows_are_hit_tested() {
-        let area = Rect::new(0, 0, 100, 24);
+        let surface = SurfaceLayout {
+            area: Rect::new(0, 0, 100, 24),
+            active_tab: DashboardTab::Agents,
+            has_usage_tab: false,
+            supports_preview: true,
+            preview_size: 60,
+            layout: DashboardLayout::SideBySide,
+            offset: 7,
+            count: 30,
+        };
         assert_eq!(
-            dashboard_surface_target(area, true, 60, DashboardLayout::SideBySide, 7, 30, (20, 3)),
+            dashboard_surface_target(&surface, (20, 3)),
             MouseTarget::Preview
         );
         assert_eq!(
-            dashboard_surface_target(area, true, 60, DashboardLayout::SideBySide, 7, 30, (70, 3)),
+            dashboard_surface_target(&surface, (70, 3)),
             MouseTarget::Row(7)
         );
         assert_eq!(
-            dashboard_surface_target(area, true, 60, DashboardLayout::SideBySide, 7, 30, (70, 20)),
+            dashboard_surface_target(&surface, (70, 20)),
             MouseTarget::Row(24)
         );
+        let no_preview = SurfaceLayout {
+            supports_preview: false,
+            ..surface
+        };
         assert_eq!(
-            dashboard_surface_target(area, false, 60, DashboardLayout::SideBySide, 7, 30, (20, 3)),
+            dashboard_surface_target(&no_preview, (20, 3)),
             MouseTarget::Row(7)
         );
     }
@@ -1059,6 +1166,21 @@ mod tests {
         assert_eq!(
             footer_target_at(2, 3, &items),
             MouseTarget::Action(Action::ToggleDiffType)
+        );
+    }
+
+    #[test]
+    fn usage_footer_routes_refresh_and_tab_controls() {
+        let items = usage_footer_items();
+        let refresh_x = 2 + 10 + 3 + 14 + 3;
+        assert_eq!(
+            footer_target_at(2, refresh_x, &items),
+            MouseTarget::Action(Action::RefreshUsage)
+        );
+        let tab_x = refresh_x + 9 + 3;
+        assert_eq!(
+            footer_target_at(2, tab_x, &items),
+            MouseTarget::Action(Action::SwitchTab)
         );
     }
 }

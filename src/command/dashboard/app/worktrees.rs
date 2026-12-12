@@ -230,17 +230,26 @@ impl App {
         self.last_worktree_fetch = std::time::Instant::now() - Duration::from_secs(60);
     }
 
-    /// Switch between Agents and Worktrees tabs
-    pub fn switch_tab(&mut self) {
-        self.active_tab = match self.active_tab {
-            DashboardTab::Agents => DashboardTab::Worktrees,
-            DashboardTab::Worktrees => DashboardTab::Agents,
-        };
-        if self.active_tab == DashboardTab::Worktrees {
-            // Trigger immediate fetch on switch
-            self.last_worktree_fetch = std::time::Instant::now();
-            self.spawn_worktree_fetch();
+    pub fn select_tab(&mut self, tab: DashboardTab) {
+        if tab == DashboardTab::Usage && !self.has_usage_tab() {
+            return;
         }
+        self.active_tab = tab;
+        match tab {
+            DashboardTab::Worktrees => {
+                self.last_worktree_fetch = std::time::Instant::now();
+                self.spawn_worktree_fetch();
+            }
+            DashboardTab::Usage => {
+                self.maybe_spawn_usage_command();
+            }
+            DashboardTab::Agents => {}
+        }
+    }
+
+    pub fn switch_tab(&mut self) {
+        let next = self.active_tab.next(self.has_usage_tab());
+        self.select_tab(next);
     }
 
     /// Spawn background thread to fetch worktree list
@@ -416,6 +425,7 @@ impl App {
                     .find(|w| w.path == *agent_path)
                     .cloned()
             }
+            DashboardTab::Usage => None,
         };
 
         let Some(worktree) = worktree else {
@@ -845,6 +855,7 @@ impl App {
                 let base = git::get_branch_base_in(&branch, Some(&path)).ok();
                 (path, branch, base)
             }
+            DashboardTab::Usage => return,
         };
 
         // List local branches, excluding the worktree's own branch

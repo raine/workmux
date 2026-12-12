@@ -6,8 +6,8 @@ mod appearance;
 mod background;
 mod events;
 mod preview;
-pub(super) mod status_line;
 mod types;
+pub(super) mod usage;
 mod worktrees;
 
 pub use types::*;
@@ -94,12 +94,7 @@ pub struct App {
     last_pr_fetch: std::time::Instant,
     /// Flag to prevent concurrent PR fetches
     is_pr_fetching: Arc<AtomicBool>,
-    /// Last good output of `dashboard.status_command`
-    pub status_line: Option<String>,
-    /// When the status command last started
-    last_status_run: Option<std::time::Instant>,
-    /// Whether a status command run is in flight
-    is_status_running: Arc<AtomicBool>,
+    pub usage: usage::UsageState,
     /// Unified event sender (cloned by all background threads)
     pub event_tx: mpsc::Sender<AppEvent>,
     /// Cache of repo roots for agent paths
@@ -293,9 +288,7 @@ impl App {
             // Set to past to trigger immediate fetch on first refresh
             last_pr_fetch: std::time::Instant::now() - PR_FETCH_INTERVAL,
             is_pr_fetching: Arc::new(AtomicBool::new(false)),
-            status_line: None,
-            last_status_run: None,
-            is_status_running: Arc::new(AtomicBool::new(false)),
+            usage: usage::UsageState::default(),
             event_tx,
             repo_roots: HashMap::new(),
             repo_keys: HashMap::new(),
@@ -477,7 +470,7 @@ impl App {
             self.spawn_git_status_fetch();
         }
 
-        self.maybe_spawn_status_command();
+        self.maybe_spawn_usage_command();
 
         // Trigger PR fetch every 30 seconds (only update timer if fetch actually started)
         if self.last_pr_fetch.elapsed() >= PR_FETCH_INTERVAL && self.spawn_pr_status_fetch() {
@@ -522,6 +515,7 @@ impl App {
                         Context::WorktreeNormal
                     }
                 }
+                DashboardTab::Usage => Context::UsageNormal,
             },
             ViewMode::Diff(diff) => {
                 if diff.patch_mode {

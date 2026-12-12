@@ -21,6 +21,7 @@ pub enum Action {
 
     // Tab switching
     SwitchTab,
+    RefreshUsage,
 
     // Dashboard commands
     CycleColorScheme,
@@ -142,6 +143,9 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                         app.should_quit = true;
                     }
                 }
+                DashboardTab::Usage => {
+                    app.should_quit = true;
+                }
             }
             false
         }
@@ -259,6 +263,10 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             app.switch_tab();
             false
         }
+        Action::RefreshUsage => {
+            app.refresh_usage_now();
+            false
+        }
 
         // Worktree view
         Action::WorktreeNext => {
@@ -311,6 +319,7 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             match app.active_tab {
                 DashboardTab::Agents => app.filter_active = true,
                 DashboardTab::Worktrees => app.worktree_filter_active = true,
+                DashboardTab::Usage => {}
             }
             false
         }
@@ -318,6 +327,7 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             match app.active_tab {
                 DashboardTab::Agents => app.filter_active = false,
                 DashboardTab::Worktrees => app.worktree_filter_active = false,
+                DashboardTab::Usage => {}
             }
             false
         }
@@ -334,6 +344,7 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                     // Trigger re-fetch to restore full list
                     app.trigger_worktree_refetch();
                 }
+                DashboardTab::Usage => {}
             }
             false
         }
@@ -348,6 +359,7 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                     // Trigger re-fetch to apply filter
                     app.trigger_worktree_refetch();
                 }
+                DashboardTab::Usage => {}
             }
             false
         }
@@ -362,6 +374,7 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                     // Trigger re-fetch to apply filter
                     app.trigger_worktree_refetch();
                 }
+                DashboardTab::Usage => {}
             }
             false
         }
@@ -379,27 +392,19 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             false
         }
         Action::ScrollUp => {
-            if let ViewMode::Diff(ref mut diff) = app.view_mode {
-                diff.scroll_up();
-            }
+            scroll_active_view(app, ScrollDirection::Up);
             false
         }
         Action::ScrollDown => {
-            if let ViewMode::Diff(ref mut diff) = app.view_mode {
-                diff.scroll_down();
-            }
+            scroll_active_view(app, ScrollDirection::Down);
             false
         }
         Action::ScrollPageUp => {
-            if let ViewMode::Diff(ref mut diff) = app.view_mode {
-                diff.scroll_page_up();
-            }
+            scroll_active_view(app, ScrollDirection::PageUp);
             false
         }
         Action::ScrollPageDown => {
-            if let ViewMode::Diff(ref mut diff) = app.view_mode {
-                diff.scroll_page_down();
-            }
+            scroll_active_view(app, ScrollDirection::PageDown);
             false
         }
         Action::ToggleDiffType => {
@@ -499,6 +504,42 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             });
             false
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ScrollDirection {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+}
+
+fn scroll_active_view(app: &mut App, direction: ScrollDirection) {
+    match &mut app.view_mode {
+        ViewMode::Diff(diff) => scroll_diff_view(diff, direction),
+        ViewMode::Dashboard if app.active_tab == DashboardTab::Usage => {
+            scroll_usage_view(&mut app.usage, direction);
+        }
+        ViewMode::Dashboard => {}
+    }
+}
+
+fn scroll_diff_view(diff: &mut super::diff::DiffView, direction: ScrollDirection) {
+    match direction {
+        ScrollDirection::Up => diff.scroll_up(),
+        ScrollDirection::Down => diff.scroll_down(),
+        ScrollDirection::PageUp => diff.scroll_page_up(),
+        ScrollDirection::PageDown => diff.scroll_page_down(),
+    }
+}
+
+fn scroll_usage_view(usage: &mut super::app::usage::UsageState, direction: ScrollDirection) {
+    match direction {
+        ScrollDirection::Up => usage.scroll_up(1),
+        ScrollDirection::Down => usage.scroll_down(1),
+        ScrollDirection::PageUp => usage.scroll_page_up(),
+        ScrollDirection::PageDown => usage.scroll_page_down(),
     }
 }
 
@@ -635,7 +676,11 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 action: Action::Quit,
             },
             PaletteCommand {
-                label: "Switch to agents",
+                label: if app.has_usage_tab() {
+                    "Switch to usage"
+                } else {
+                    "Switch to agents"
+                },
                 key_hint: "Tab",
                 action: Action::SwitchTab,
             },
@@ -693,6 +738,33 @@ fn palette_commands(ctx: Context, app: &App) -> Vec<PaletteCommand> {
                 label: "Filter worktrees",
                 key_hint: "/",
                 action: Action::EnterFilterMode,
+            },
+            PaletteCommand {
+                label: "Cycle theme",
+                key_hint: "T",
+                action: Action::CycleColorScheme,
+            },
+        ],
+        Context::UsageNormal => vec![
+            PaletteCommand {
+                label: "Show help",
+                key_hint: "?",
+                action: Action::ShowHelp,
+            },
+            PaletteCommand {
+                label: "Quit",
+                key_hint: "q",
+                action: Action::Quit,
+            },
+            PaletteCommand {
+                label: "Switch to agents",
+                key_hint: "Tab",
+                action: Action::SwitchTab,
+            },
+            PaletteCommand {
+                label: "Refresh usage",
+                key_hint: "r",
+                action: Action::RefreshUsage,
             },
             PaletteCommand {
                 label: "Cycle theme",

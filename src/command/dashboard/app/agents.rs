@@ -736,6 +736,7 @@ impl App {
                 .selected()
                 .and_then(|i| self.worktrees.get(i))
                 .and_then(|wt| wt.pr_info.clone()),
+            DashboardTab::Usage => None,
         };
 
         match pr {

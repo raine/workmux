@@ -13,6 +13,7 @@ pub enum Context {
     DashboardFilter,
     WorktreeNormal,
     WorktreeFilter,
+    UsageNormal,
     DiffNormal,
     Patch,
     Comment,
@@ -26,6 +27,7 @@ pub fn action_for_key(ctx: Context, key: KeyEvent, exit_key: InputExitKey) -> Op
         Context::DashboardFilter => dashboard_filter_key(key),
         Context::WorktreeNormal => worktree_normal_key(key),
         Context::WorktreeFilter => dashboard_filter_key(key),
+        Context::UsageNormal => usage_normal_key(key),
         Context::DiffNormal => diff_normal_key(key),
         Context::Patch => patch_key(key),
         Context::Comment => comment_key(key),
@@ -121,6 +123,29 @@ fn worktree_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char(c @ '1'..='9') => {
             Some(Action::WorktreeJumpToIndex((c as u8 - b'1') as usize))
         }
+        _ => None,
+    }
+}
+
+fn usage_normal_key(key: KeyEvent) -> Option<Action> {
+    match key.code {
+        KeyCode::Char('?') => Some(Action::ShowHelp),
+        KeyCode::Char('q') => Some(Action::Quit),
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Action::Quit),
+        KeyCode::Tab => Some(Action::SwitchTab),
+        KeyCode::Char('j') | KeyCode::Down => Some(Action::ScrollDown),
+        KeyCode::Char('k') | KeyCode::Up => Some(Action::ScrollUp),
+        KeyCode::PageDown => Some(Action::ScrollPageDown),
+        KeyCode::PageUp => Some(Action::ScrollPageUp),
+        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            Some(Action::ScrollPageDown)
+        }
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            Some(Action::ScrollPageUp)
+        }
+        KeyCode::Char('r') => Some(Action::RefreshUsage),
+        KeyCode::Char('T') => Some(Action::CycleColorScheme),
+        KeyCode::Char(':') => Some(Action::ShowCommandPalette),
         _ => None,
     }
 }
@@ -249,7 +274,7 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("q", "Quit"),
             ("j/k/C-n/C-p", "Navigate up/down"),
             ("Enter", "Jump to worktree"),
-            ("Tab", "Switch to agents"),
+            ("Tab", "Switch view"),
             ("o", "Open PR in browser"),
             ("O", "Open PR checks in browser"),
             ("a", "Add worktree"),
@@ -263,6 +288,16 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("T", "Cycle theme"),
             (":", "Command palette"),
             ("1-9", "Quick jump"),
+        ],
+        Context::UsageNormal => vec![
+            ("?", "Show help"),
+            ("q", "Quit"),
+            ("j/k", "Scroll line"),
+            ("PgUp/PgDn", "Scroll page"),
+            ("r", "Refresh now"),
+            ("Tab", "Switch to agents"),
+            ("T", "Cycle theme"),
+            (":", "Command palette"),
         ],
         Context::DiffNormal => vec![
             ("?", "Show help"),
@@ -396,6 +431,7 @@ mod tests {
         assert!(!help_rows(Context::DashboardFilter, InputExitKey::default()).is_empty());
         assert!(!help_rows(Context::WorktreeNormal, InputExitKey::default()).is_empty());
         assert!(!help_rows(Context::WorktreeFilter, InputExitKey::default()).is_empty());
+        assert!(!help_rows(Context::UsageNormal, InputExitKey::default()).is_empty());
         assert!(!help_rows(Context::DiffNormal, InputExitKey::default()).is_empty());
         assert!(!help_rows(Context::Patch, InputExitKey::default()).is_empty());
         assert!(!help_rows(Context::Comment, InputExitKey::default()).is_empty());
@@ -409,6 +445,7 @@ mod tests {
             Context::DashboardFilter,
             Context::WorktreeNormal,
             Context::WorktreeFilter,
+            Context::UsageNormal,
             Context::DiffNormal,
             Context::Patch,
             Context::Comment,
@@ -430,7 +467,11 @@ mod tests {
         let q = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE);
         let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
 
-        for ctx in [Context::DashboardNormal, Context::WorktreeNormal] {
+        for ctx in [
+            Context::DashboardNormal,
+            Context::WorktreeNormal,
+            Context::UsageNormal,
+        ] {
             for key in [q, ctrl_c] {
                 assert_eq!(
                     action_for_key(ctx, key, InputExitKey::default()),
@@ -448,6 +489,7 @@ mod tests {
         for (ctx, expected) in [
             (Context::DashboardNormal, None),
             (Context::WorktreeNormal, None),
+            (Context::UsageNormal, None),
             (Context::DashboardInput, Some(Action::ExitInputMode)),
             (Context::DashboardFilter, Some(Action::ClearFilter)),
             (Context::WorktreeFilter, Some(Action::ClearFilter)),
@@ -493,6 +535,43 @@ mod tests {
         assert_eq!(
             action_for_key(Context::DashboardNormal, shift_f, InputExitKey::default()),
             Some(Action::ToggleScopeFilter)
+        );
+    }
+
+    #[test]
+    fn usage_context_maps_scroll_refresh_and_tab_keys() {
+        let exit = InputExitKey::default();
+        assert_eq!(
+            action_for_key(
+                Context::UsageNormal,
+                KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE),
+                exit
+            ),
+            Some(Action::RefreshUsage)
+        );
+        assert_eq!(
+            action_for_key(
+                Context::UsageNormal,
+                KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+                exit
+            ),
+            Some(Action::ScrollDown)
+        );
+        assert_eq!(
+            action_for_key(
+                Context::UsageNormal,
+                KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE),
+                exit
+            ),
+            Some(Action::ScrollPageDown)
+        );
+        assert_eq!(
+            action_for_key(
+                Context::UsageNormal,
+                KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+                exit
+            ),
+            Some(Action::SwitchTab)
         );
     }
 }

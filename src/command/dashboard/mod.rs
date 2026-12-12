@@ -172,9 +172,8 @@ pub fn run(
         app.preview_size = size;
     }
 
-    // CLI tab override: set initial active tab if specified
     if let Some(initial_tab) = tab {
-        app.active_tab = initial_tab;
+        app.select_tab(initial_tab);
     }
 
     // Open diff view for current worktree if requested

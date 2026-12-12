@@ -14,36 +14,51 @@ use crate::agent_display::strip_oc_title_prefix;
 use crate::config::AgentColumn;
 use crate::multiplexer::{AgentPane, AgentStatus};
 
+use super::super::app::usage::{UsageState, format_elapsed_since};
 use super::super::app::{App, DashboardTab};
 use super::super::layout::{
     FOOTER_HELP_WIDTH, dashboard_content_areas, dashboard_outer_areas, remote_tip_footer,
 };
+use super::super::spinner::SPINNER_FRAMES;
 use super::format;
 use super::format::{format_git_status, format_pr_status, truncate};
 use super::theme::ThemePalette;
 use super::worktree::{render_worktree_preview, render_worktree_table};
-use crate::command::dashboard::app::status_line::fit_status;
 
-/// Render the tab header line showing Agents | Worktrees with active tab highlighted.
-fn render_tab_header(f: &mut Frame, app: &App, area: Rect) {
+fn tab_header_spans(
+    active_tab: DashboardTab,
+    has_usage_tab: bool,
+    palette: &ThemePalette,
+) -> Vec<Span<'static>> {
     let active_style = Style::default()
-        .fg(app.palette.header)
+        .fg(palette.header)
         .add_modifier(Modifier::BOLD);
-    let inactive_style = Style::default().fg(app.palette.dimmed);
-    let pipe_style = Style::default().fg(app.palette.border);
-    let rule_style = Style::default().fg(app.palette.border);
-
-    let (agents_style, worktrees_style) = match app.active_tab {
-        DashboardTab::Agents => (active_style, inactive_style),
-        DashboardTab::Worktrees => (inactive_style, active_style),
+    let inactive_style = Style::default().fg(palette.dimmed);
+    let pipe_style = Style::default().fg(palette.border);
+    let tab_style = |tab| {
+        if active_tab == tab {
+            active_style
+        } else {
+            inactive_style
+        }
     };
 
-    let tabs_spans = vec![
+    let mut spans = vec![
         Span::raw("  "),
-        Span::styled("Agents", agents_style),
+        Span::styled("Agents", tab_style(DashboardTab::Agents)),
         Span::styled(" \u{2502} ", pipe_style),
-        Span::styled("Worktrees", worktrees_style),
+        Span::styled("Worktrees", tab_style(DashboardTab::Worktrees)),
     ];
+    if has_usage_tab {
+        spans.push(Span::styled(" \u{2502} ", pipe_style));
+        spans.push(Span::styled("Usage", tab_style(DashboardTab::Usage)));
+    }
+    spans
+}
+
+fn render_tab_header(f: &mut Frame, app: &App, area: Rect) {
+    let rule_style = Style::default().fg(app.palette.border);
+    let tabs_spans = tab_header_spans(app.active_tab, app.has_usage_tab(), &app.palette);
     let rule = Line::from(Span::styled(
         "\u{2500}".repeat(area.width as usize),
         rule_style,
@@ -69,33 +84,148 @@ fn render_tab_header(f: &mut Frame, app: &App, area: Rect) {
         );
     } else {
         f.render_widget(Paragraph::new(vec![Line::from(tabs_spans), rule]), area);
-        render_status_line(
-            f,
-            app.status_line.as_deref(),
-            Style::default().fg(app.palette.dimmed),
-            Rect::new(area.x, area.y, area.width, 1),
-        );
     }
 }
 
-/// Columns the tab labels occupy on the header row.
-const TAB_LABELS_WIDTH: u16 = 20;
-/// Blank columns kept between the tabs and the status line, and at the right edge.
-const STATUS_GAP: u16 = 2;
-
-/// Draw `status` right-aligned on the header row, never over the tabs.
-fn render_status_line(f: &mut Frame, status: Option<&str>, style: Style, row: Rect) {
-    let Some(status) = status else { return };
-    let free = row.width.saturating_sub(TAB_LABELS_WIDTH + STATUS_GAP * 2) as usize;
-    let Some(text) = fit_status(status, free) else {
-        return;
-    };
-    let width = unicode_width::UnicodeWidthStr::width(text.as_str()) as u16;
-    let x = row.x + row.width - STATUS_GAP - width;
-    f.render_widget(
-        Paragraph::new(Span::styled(text, style)),
-        Rect::new(x, row.y, width, 1),
+fn render_usage_panel(f: &mut Frame, app: &mut App, area: Rect) {
+    let command = app.config.dashboard.usage_command().unwrap_or_default();
+    render_usage_view(
+        f,
+        &mut app.usage,
+        command,
+        app.spinner_frame,
+        &app.palette,
+        area,
     );
+}
+
+fn render_usage_view(
+    f: &mut Frame,
+    usage: &mut UsageState,
+    command: &str,
+    spinner_frame: u8,
+    palette: &ThemePalette,
+    area: Rect,
+) {
+    let mut left_title = vec![Span::styled(
+        " Usage",
+        Style::default()
+            .fg(palette.header)
+            .add_modifier(Modifier::BOLD),
+    )];
+    if !command.is_empty() {
+        left_title.push(Span::styled(
+            format!(" \u{b7} {command}"),
+            Style::default().fg(palette.dimmed),
+        ));
+    }
+    if usage.is_running() {
+        let spinner = SPINNER_FRAMES[spinner_frame as usize % SPINNER_FRAMES.len()];
+        left_title.push(Span::styled(
+            format!(" {spinner}"),
+            Style::default().fg(palette.info),
+        ));
+    }
+    left_title.push(Span::raw(" "));
+
+    let mut block = Block::bordered()
+        .title(Line::from(left_title))
+        .border_style(Style::default().fg(palette.border));
+
+    if let Some((clock, at)) = &usage.last_updated {
+        let elapsed = format_elapsed_since(at.elapsed());
+        let label = if clock.is_empty() {
+            format!(" updated {elapsed} ")
+        } else {
+            format!(" updated {clock} ({elapsed}) ")
+        };
+        block = block.title_top(
+            Line::from(Span::styled(label, Style::default().fg(palette.dimmed))).right_aligned(),
+        );
+    } else if usage.is_running() {
+        block = block.title_top(
+            Line::from(Span::styled(
+                " refreshing\u{2026} ",
+                Style::default().fg(palette.dimmed),
+            ))
+            .right_aligned(),
+        );
+    }
+
+    let inner = block.inner(area);
+    let show_error_banner = usage.has_output && usage.last_error.is_some() && inner.height >= 2;
+    let output_area = if show_error_banner {
+        Rect::new(
+            inner.x,
+            inner.y.saturating_add(1),
+            inner.width,
+            inner.height.saturating_sub(1),
+        )
+    } else {
+        inner
+    };
+
+    usage.viewport_height = output_area.height;
+    let total_lines = usage.parsed_lines.len();
+    let max_scroll = usage.max_scroll();
+    usage.scroll = usage.scroll.min(max_scroll);
+
+    if usage.has_output && total_lines > output_area.height as usize && output_area.height > 0 {
+        let first = usage.scroll + 1;
+        let last = (usage.scroll + output_area.height as usize).min(total_lines);
+        block = block.title_bottom(
+            Line::from(Span::styled(
+                format!(" {first}-{last}/{total_lines} "),
+                Style::default().fg(palette.dimmed),
+            ))
+            .right_aligned(),
+        );
+    }
+
+    f.render_widget(block, area);
+
+    let pad_rect = |rect: Rect| {
+        if rect.width > 2 {
+            Rect::new(rect.x + 1, rect.y, rect.width - 2, rect.height)
+        } else {
+            rect
+        }
+    };
+
+    if show_error_banner && let Some(err) = &usage.last_error {
+        let banner_area = pad_rect(Rect::new(inner.x, inner.y, inner.width, 1));
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!("Last refresh failed: {err}"),
+                Style::default().fg(palette.danger),
+            ))),
+            banner_area,
+        );
+    }
+
+    let padded_output = pad_rect(output_area);
+    if usage.has_output {
+        let start = usage.scroll;
+        let end = (start + output_area.height as usize).min(total_lines);
+        let visible = usage.parsed_lines[start..end].to_vec();
+        f.render_widget(Paragraph::new(Text::from(visible)), padded_output);
+    } else if let Some(err) = &usage.last_error {
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!("Error: {err}"),
+                Style::default().fg(palette.danger),
+            ))),
+            padded_output,
+        );
+    } else {
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!("Running `{command}`\u{2026}"),
+                Style::default().fg(palette.dimmed),
+            ))),
+            padded_output,
+        );
+    }
 }
 
 /// Render the dashboard view (table + preview + footer).
@@ -118,18 +248,20 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
     // Tab header
     render_tab_header(f, app, tab_area);
 
-    // Table (agents or worktrees based on active tab)
     match app.active_tab {
-        DashboardTab::Agents => render_table(f, app, table_area),
-        DashboardTab::Worktrees => render_worktree_table(f, app, table_area),
-    }
-
-    // Preview (only for backends that support it)
-    if let Some(preview) = preview_area {
-        match app.active_tab {
-            DashboardTab::Agents => render_preview(f, app, preview),
-            DashboardTab::Worktrees => render_worktree_preview(f, app, preview),
+        DashboardTab::Agents => {
+            render_table(f, app, table_area);
+            if let Some(preview) = preview_area {
+                render_preview(f, app, preview);
+            }
         }
+        DashboardTab::Worktrees => {
+            render_worktree_table(f, app, table_area);
+            if let Some(preview) = preview_area {
+                render_worktree_preview(f, app, preview);
+            }
+        }
+        DashboardTab::Usage => render_usage_panel(f, app, outer[1]),
     }
 
     // Footer - show status message if active, otherwise mode-specific help
@@ -161,6 +293,7 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
                     render_worktree_footer_normal(f, app, footer_area);
                 }
             }
+            DashboardTab::Usage => render_usage_footer_normal(f, app, footer_area),
         }
     }
     if remote_tip_drawn {
@@ -1023,8 +1156,26 @@ fn render_worktree_footer_normal(f: &mut Frame, app: &App, area: Rect) {
             bold_text,
         ));
     }
-    items.push(footer_cmd("Tab", "Agents", dimmed, bold_text));
+    let next_tab = DashboardTab::Worktrees.next(app.has_usage_tab()).label();
+    items.push(footer_cmd("Tab", next_tab, dimmed, bold_text));
     items.push(footer_cmd("q", "Quit", dimmed, bold_text));
+
+    render_pinned_footer(f, area, &items, dimmed, bold_text, pipe_style);
+}
+
+fn render_usage_footer_normal(f: &mut Frame, app: &App, area: Rect) {
+    let p = &app.palette;
+    let dimmed = Style::default().fg(p.dimmed);
+    let bold_text = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
+    let pipe_style = Style::default().fg(p.border);
+
+    let items = vec![
+        footer_cmd("j/k", "Scroll", dimmed, bold_text),
+        footer_cmd("PgUp/PgDn", "Page", dimmed, bold_text),
+        footer_cmd("r", "Refresh", dimmed, bold_text),
+        footer_cmd("Tab", "Agents", dimmed, bold_text),
+        footer_cmd("q", "Quit", dimmed, bold_text),
+    ];
 
     render_pinned_footer(f, area, &items, dimmed, bold_text, pipe_style);
 }
@@ -1098,14 +1249,13 @@ mod tests {
         }
     }
 
-    /// Render the header row with a status line and return it as text.
-    fn render_status_row(width: u16, status: Option<&str>) -> String {
+    fn render_header_row(width: u16, active: DashboardTab, has_usage: bool) -> String {
+        let palette = palette();
         let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
         terminal
             .draw(|f| {
-                let tabs = Paragraph::new("  Agents \u{2502} Worktrees");
-                f.render_widget(tabs, f.area());
-                render_status_line(f, status, Style::default(), f.area());
+                let spans = tab_header_spans(active, has_usage, &palette);
+                f.render_widget(Paragraph::new(Line::from(spans)), f.area());
             })
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
@@ -1113,32 +1263,46 @@ mod tests {
     }
 
     #[test]
-    fn status_line_is_right_aligned_on_header_row() {
-        let row = render_status_row(60, Some("claude 34%"));
+    fn tab_header_renders_only_tabs_with_and_without_usage() {
+        let without = render_header_row(60, DashboardTab::Agents, false);
+        assert_eq!(without, format!("  Agents \u{2502} Worktrees{:40}", ""));
+
+        let with = render_header_row(60, DashboardTab::Usage, true);
         assert_eq!(
-            row,
-            format!("  Agents \u{2502} Worktrees{:28}claude 34%  ", "")
+            with,
+            format!("  Agents \u{2502} Worktrees \u{2502} Usage{:32}", "")
         );
     }
 
     #[test]
-    fn status_line_absent_leaves_header_untouched() {
-        let row = render_status_row(60, None);
-        assert_eq!(row, format!("  Agents \u{2502} Worktrees{:40}", ""));
-    }
+    fn usage_view_renders_output_error_banner_and_scroll() {
+        let palette = palette();
+        let mut usage = UsageState::default();
+        usage.apply_result(Ok(
+            "\x1b[32mLine 1\x1b[0m\nLine 2\nLine 3\nLine 4\nLine 5".to_string()
+        ));
+        usage.apply_result(Err("timed out after 10s".to_string()));
+        usage.scroll = 1;
 
-    #[test]
-    fn status_line_is_truncated_and_never_covers_tabs() {
-        let row = render_status_row(40, Some("claude 34% \u{b7} agy 46% \u{b7} opencode 64%"));
-        assert!(row.starts_with("  Agents \u{2502} Worktrees"), "{row:?}");
-        assert!(row.contains('\u{2026}'), "{row:?}");
-        assert!(row.ends_with("  "), "{row:?}");
-    }
+        let mut terminal = Terminal::new(TestBackend::new(60, 6)).unwrap();
+        terminal
+            .draw(|f| render_usage_view(f, &mut usage, "toktop quota", 0, &palette, f.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let rendered: Vec<String> = (0..6)
+            .map(|y| (0..60).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
 
-    #[test]
-    fn status_line_hides_on_narrow_terminal() {
-        let row = render_status_row(30, Some("claude 34%"));
-        assert_eq!(row, format!("  Agents \u{2502} Worktrees{:10}", ""));
+        assert!(rendered[0].contains("Usage"), "{rendered:?}");
+        assert!(rendered[0].contains("updated"), "{rendered:?}");
+        assert!(
+            rendered[1].contains("Last refresh failed: timed out after 10s"),
+            "{rendered:?}"
+        );
+        assert!(rendered[2].contains("Line 2"), "{rendered:?}");
+        assert!(rendered[3].contains("Line 3"), "{rendered:?}");
+        assert!(rendered[4].contains("Line 4"), "{rendered:?}");
+        assert!(rendered[5].contains("2-4/5"), "{rendered:?}");
     }
 
     /// Render the agents table and return one line of the output buffer.

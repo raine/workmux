@@ -285,14 +285,11 @@ pub struct DashboardConfig {
     /// Default: true.
     pub close_on_jump: Option<bool>,
 
-    /// Shell command whose first output line is shown right of the dashboard
-    /// tabs. Unset: nothing runs and nothing is shown.
+    pub usage_command: Option<String>,
+    pub usage_interval: Option<u64>,
+    pub usage_timeout: Option<u64>,
     pub status_command: Option<String>,
-
-    /// Seconds between runs of `status_command` (minimum 5). Default: 60.
     pub status_interval: Option<u64>,
-
-    /// Seconds a `status_command` run may take before it is killed. Default: 10.
     pub status_timeout: Option<u64>,
 }
 
@@ -491,22 +488,26 @@ impl DashboardConfig {
         self.close_on_jump.unwrap_or(true)
     }
 
-    /// The status command, when set and not blank.
-    pub fn status_command(&self) -> Option<&str> {
-        self.status_command
+    pub fn usage_command(&self) -> Option<&str> {
+        self.usage_command
             .as_deref()
+            .or(self.status_command.as_deref())
             .map(str::trim)
             .filter(|c| !c.is_empty())
     }
 
-    /// Seconds between status command runs. Default: 60, minimum 5.
-    pub fn status_interval(&self) -> u64 {
-        self.status_interval.unwrap_or(60).max(5)
+    pub fn usage_interval(&self) -> u64 {
+        self.usage_interval
+            .or(self.status_interval)
+            .unwrap_or(60)
+            .max(5)
     }
 
-    /// Seconds a status command run may take before it is killed. Default: 10, minimum 1.
-    pub fn status_timeout(&self) -> u64 {
-        self.status_timeout.unwrap_or(10).max(1)
+    pub fn usage_timeout(&self) -> u64 {
+        self.usage_timeout
+            .or(self.status_timeout)
+            .unwrap_or(10)
+            .max(1)
     }
 }
 
@@ -3438,18 +3439,27 @@ impl Config {
                 .dashboard
                 .close_on_jump
                 .or(self.dashboard.close_on_jump),
-            status_command: project
+            usage_command: project
                 .dashboard
-                .status_command
+                .usage_command
+                .or(project.dashboard.status_command)
+                .or(self.dashboard.usage_command)
                 .or(self.dashboard.status_command),
-            status_interval: project
+            usage_interval: project
                 .dashboard
-                .status_interval
+                .usage_interval
+                .or(project.dashboard.status_interval)
+                .or(self.dashboard.usage_interval)
                 .or(self.dashboard.status_interval),
-            status_timeout: project
+            usage_timeout: project
                 .dashboard
-                .status_timeout
+                .usage_timeout
+                .or(project.dashboard.status_timeout)
+                .or(self.dashboard.usage_timeout)
                 .or(self.dashboard.status_timeout),
+            status_command: None,
+            status_interval: None,
+            status_timeout: None,
         };
 
         merged.approval = ApprovalConfig {
@@ -4034,9 +4044,9 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   sort_mode: priority
 #   close_on_jump: true
 #   input_exit_key: Esc # Esc or Ctrl+<letter> (a-z)
-#   status_command: toktop status # first output line shown right of the tabs
-#   status_interval: 60 # seconds between runs (minimum 5)
-#   status_timeout: 10 # seconds before a run is killed
+#   usage_command: toktop quota # command shown in the dashboard Usage tab
+#   usage_interval: 60 # seconds between runs (minimum 5)
+#   usage_timeout: 10 # seconds before a run is killed
 
 #-------------------------------------------------------------------------------
 # Approval detection
@@ -4358,21 +4368,41 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_status_command_defaults_and_parses() {
+    fn dashboard_usage_command_defaults_and_parses() {
         let config = Config::default();
-        assert_eq!(config.dashboard.status_command(), None);
-        assert_eq!(config.dashboard.status_interval(), 60);
-        assert_eq!(config.dashboard.status_timeout(), 10);
+        assert_eq!(config.dashboard.usage_command(), None);
+        assert_eq!(config.dashboard.usage_interval(), 60);
+        assert_eq!(config.dashboard.usage_timeout(), 10);
 
         let config: Config = serde_yaml::from_str(
-            "dashboard:\n  status_command: toktop status\n  status_interval: 2\n",
+            "dashboard:\n  usage_command: toktop quota\n  usage_interval: 2\n  usage_timeout: 0\n",
         )
         .unwrap();
-        assert_eq!(config.dashboard.status_command(), Some("toktop status"));
-        assert_eq!(config.dashboard.status_interval(), 5);
+        assert_eq!(config.dashboard.usage_command(), Some("toktop quota"));
+        assert_eq!(config.dashboard.usage_interval(), 5);
+        assert_eq!(config.dashboard.usage_timeout(), 1);
 
-        let blank: Config = serde_yaml::from_str("dashboard:\n  status_command: '  '\n").unwrap();
-        assert_eq!(blank.dashboard.status_command(), None);
+        let blank: Config = serde_yaml::from_str("dashboard:\n  usage_command: '  '\n").unwrap();
+        assert_eq!(blank.dashboard.usage_command(), None);
+    }
+
+    #[test]
+    fn dashboard_usage_command_falls_back_to_deprecated_status_keys() {
+        let legacy: Config = serde_yaml::from_str(
+            "dashboard:\n  status_command: toktop status\n  status_interval: 15\n  status_timeout: 4\n",
+        )
+        .unwrap();
+        assert_eq!(legacy.dashboard.usage_command(), Some("toktop status"));
+        assert_eq!(legacy.dashboard.usage_interval(), 15);
+        assert_eq!(legacy.dashboard.usage_timeout(), 4);
+
+        let both: Config = serde_yaml::from_str(
+            "dashboard:\n  usage_command: toktop quota\n  status_command: toktop status\n  usage_interval: 30\n  status_interval: 15\n  usage_timeout: 8\n  status_timeout: 4\n",
+        )
+        .unwrap();
+        assert_eq!(both.dashboard.usage_command(), Some("toktop quota"));
+        assert_eq!(both.dashboard.usage_interval(), 30);
+        assert_eq!(both.dashboard.usage_timeout(), 8);
     }
 
     #[test]
@@ -4396,14 +4426,37 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_status_command_project_overrides_global() {
-        let global: Config =
-            serde_yaml::from_str("dashboard:\n  status_command: a\n  status_interval: 30\n")
+    fn dashboard_usage_command_project_overrides_global() {
+        let global: Config = serde_yaml::from_str(
+            "dashboard:\n  usage_command: a\n  usage_interval: 30\n  usage_timeout: 12\n",
+        )
+        .unwrap();
+        let project: Config = serde_yaml::from_str("dashboard:\n  usage_command: b\n").unwrap();
+        let merged = global.clone().merge(project).dashboard;
+        assert_eq!(merged.usage_command(), Some("b"));
+        assert_eq!(merged.usage_interval(), 30);
+        assert_eq!(merged.usage_timeout(), 12);
+
+        let global_legacy: Config =
+            serde_yaml::from_str("dashboard:\n  status_command: old\n  status_interval: 25\n")
                 .unwrap();
-        let project: Config = serde_yaml::from_str("dashboard:\n  status_command: b\n").unwrap();
-        let merged = global.merge(project).dashboard;
-        assert_eq!(merged.status_command(), Some("b"));
-        assert_eq!(merged.status_interval(), 30);
+        let project_new: Config =
+            serde_yaml::from_str("dashboard:\n  usage_command: new\n").unwrap();
+        let merged_new = global_legacy.merge(project_new).dashboard;
+        assert_eq!(merged_new.usage_command(), Some("new"));
+        assert_eq!(merged_new.usage_interval(), 25);
+
+        let project_legacy: Config =
+            serde_yaml::from_str("dashboard:\n  status_command: override\n").unwrap();
+        let merged_legacy = global.clone().merge(project_legacy).dashboard;
+        assert_eq!(merged_legacy.usage_command(), Some("override"));
+
+        let project_disable: Config =
+            serde_yaml::from_str("dashboard:\n  usage_command: ' '\n").unwrap();
+        assert_eq!(
+            global.merge(project_disable).dashboard.usage_command(),
+            None
+        );
     }
 
     #[test]

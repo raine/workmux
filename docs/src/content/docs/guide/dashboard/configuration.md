@@ -16,9 +16,9 @@ dashboard:
   worktree_columns: [number, project, worktree, git, pr, mux, age, agent]
   close_on_jump: true
   input_exit_key: Esc
-  status_command: toktop status
-  status_interval: 60
-  status_timeout: 10
+  usage_command: toktop quota
+  usage_interval: 60
+  usage_timeout: 10
 ```
 
 The `commit` and `merge` values are text sent to the agent's pane. Use the `!` prefix to run shell commands (supported by Claude, Gemini, and other agents).
@@ -34,22 +34,27 @@ The `commit` and `merge` values are text sent to the agent's pane. Use the `!` p
 | `agent_columns`    | `[number, project, worktree, machine, git, pr, status, time, title]` | Agents table columns, in display order                                        |
 | `worktree_columns` | `[number, project, worktree, git, pr, mux, age, agent]`              | Worktree table columns, in display order                                      |
 | `close_on_jump`    | `true`                                                               | Close the dashboard after a jump                                              |
-| `status_command`   | unset | Shell command whose first output line is shown right of the tabs |
-| `status_interval`  | `60` | Seconds between `status_command` runs (minimum 5) |
-| `status_timeout`   | `10` | Seconds before a `status_command` run is killed |
+| `usage_command`    | unset                                                                | Shell command whose output is shown in the dashboard Usage tab                |
+| `usage_interval`   | `60`                                                                 | Seconds between `usage_command` runs (minimum 5)                              |
+| `usage_timeout`    | `10`                                                                 | Seconds before a `usage_command` run is killed                                |
 | `input_exit_key`   | `Esc`                                                                | Key to exit input mode (`Esc` or `Ctrl+<letter>`)                             |
 
-## Status line
+## Usage tab
 
-Set `status_command` to show the first line of a command's output on the right of the `Agents │ Worktrees` row, for example an AI quota summary:
+Set `usage_command` to add a **Usage** tab after **Agents** and **Worktrees**, for example to show AI quota details:
 
 ```yaml
 dashboard:
-  status_command: toktop status
-  status_interval: 60
+  usage_command: toktop quota
+  usage_interval: 60
+  usage_timeout: 10
 ```
 
-The command runs through `sh -c` on a background thread, at most once at a time and never blocks the dashboard. A run is killed after `status_timeout` seconds (default 10). The line is not drawn while the "New: workmux sidebar" tip is showing. ANSI codes are stripped, and the line is dimmed and cut with `…` to the free width (hidden on narrow terminals). If a run fails, times out or prints nothing, the last good line stays. Unset (the default), nothing runs.
+When `usage_command` is unset (the default), the Usage tab is hidden and `Tab` toggles between Agents and Worktrees as usual.
+
+The command runs through `sh -c` on a background thread, at most once at a time, and never blocks the dashboard. A run is killed after `usage_timeout` seconds (default 10). Full multi-line stdout is rendered in a scrollable panel with ANSI colors preserved (`j`/`k`, arrows, `PgUp`/`PgDn`, `Ctrl+u`/`Ctrl+d`, or mouse wheel). Press `r` on the Usage tab to refresh immediately. The panel header shows when the last run succeeded; if a refresh fails, times out, or prints nothing, the error is shown without dropping the last good output. Project configuration overrides the global settings.
+
+The older `status_command`, `status_interval`, and `status_timeout` options are deprecated and kept as fallbacks for the Usage tab when the corresponding `usage_*` keys are unset.
 
 ## Input mode exit key
 

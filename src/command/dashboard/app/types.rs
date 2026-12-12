@@ -13,8 +13,7 @@ use super::super::diff::DiffView;
 /// Unified event type for the dashboard event loop.
 /// All background threads and the input thread send events through a single channel.
 pub enum AppEvent {
-    /// Latest first line printed by `dashboard.status_command`
-    StatusLine(String),
+    UsageOutput(Result<String, String>),
     /// Terminal input event (from dedicated input thread)
     Terminal(crossterm::event::Event),
     /// Git status update for a worktree path
@@ -64,6 +63,25 @@ pub enum DashboardTab {
     #[default]
     Agents,
     Worktrees,
+    Usage,
+}
+
+impl DashboardTab {
+    pub fn next(self, has_usage: bool) -> Self {
+        match self {
+            DashboardTab::Agents => DashboardTab::Worktrees,
+            DashboardTab::Worktrees if has_usage => DashboardTab::Usage,
+            DashboardTab::Worktrees | DashboardTab::Usage => DashboardTab::Agents,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DashboardTab::Agents => "Agents",
+            DashboardTab::Worktrees => "Worktrees",
+            DashboardTab::Usage => "Usage",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -687,5 +705,16 @@ mod removal_tests {
         state.filter_snapshot(&mut snapshot);
         assert_eq!(snapshot.len(), 1);
         assert!(!state.contains(&snapshot[0].path));
+    }
+
+    #[test]
+    fn dashboard_tab_cycles_with_and_without_usage_tab() {
+        assert_eq!(DashboardTab::Agents.next(false), DashboardTab::Worktrees);
+        assert_eq!(DashboardTab::Worktrees.next(false), DashboardTab::Agents);
+        assert_eq!(DashboardTab::Usage.next(false), DashboardTab::Agents);
+
+        assert_eq!(DashboardTab::Agents.next(true), DashboardTab::Worktrees);
+        assert_eq!(DashboardTab::Worktrees.next(true), DashboardTab::Usage);
+        assert_eq!(DashboardTab::Usage.next(true), DashboardTab::Agents);
     }
 }
