@@ -41,6 +41,25 @@ pub(super) fn dashboard_content_areas(
     }
 }
 
+/// Diff view areas within `area`: the diff, the footer, and the file list
+/// sidebar when the diff has files.
+pub(super) fn diff_view_areas(area: Rect, has_files: bool) -> (Rect, Rect, Option<Rect>) {
+    let rows = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(area);
+    if !has_files {
+        return (rows[0], rows[1], None);
+    }
+    let columns =
+        Layout::horizontal([Constraint::Min(40), Constraint::Percentage(25)]).split(rows[0]);
+    (columns[0], rows[1], Some(columns[1]))
+}
+
+/// Columns inside the bordered diff panel of a diff view drawn in `area`.
+/// `None` before the first draw, when the terminal size is not yet known.
+pub(super) fn diff_content_width(area: Rect, has_files: bool) -> Option<u16> {
+    let (diff, _, _) = diff_view_areas(area, has_files);
+    Some(diff.width.saturating_sub(2)).filter(|width| *width > 0)
+}
+
 /// Width of the right-pinned `? Help` hint in the footer.
 pub(super) const FOOTER_HELP_WIDTH: u16 = 7;
 
@@ -240,5 +259,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn diff_view_gives_a_quarter_to_the_file_list() {
+        let (diff, footer, files) = diff_view_areas(Rect::new(0, 0, 200, 50), true);
+        let files = files.unwrap();
+        assert_eq!((diff.width, files.width), (150, 50));
+        assert_eq!(diff.right(), files.x);
+        assert_eq!((diff.height, footer.y, footer.height), (49, 49, 1));
+    }
+
+    #[test]
+    fn diff_view_without_files_uses_the_full_width() {
+        let (diff, _, files) = diff_view_areas(Rect::new(0, 0, 200, 50), false);
+        assert_eq!(diff.width, 200);
+        assert!(files.is_none());
+    }
+
+    #[test]
+    fn diff_content_width_excludes_the_panel_borders() {
+        let area = Rect::new(0, 0, 200, 50);
+        assert_eq!(diff_content_width(area, true), Some(148));
+        assert_eq!(diff_content_width(area, false), Some(198));
+    }
+
+    #[test]
+    fn diff_content_width_is_unknown_before_the_first_draw() {
+        assert_eq!(diff_content_width(Rect::default(), true), None);
+        assert_eq!(diff_content_width(Rect::new(0, 0, 2, 10), false), None);
     }
 }

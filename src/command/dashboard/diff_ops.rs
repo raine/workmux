@@ -14,8 +14,15 @@ use super::diff::{
     DiffView, RemoteDiff, extract_file_list, get_diff_content, get_file_list_numstat,
     map_file_offsets, parse_hunk_header, render_diff,
 };
+use super::layout::diff_content_width;
 use crate::remote::agents::CachedDiff;
 use crate::remote::protocol::DiffMode;
+
+/// Columns a diff opened now gets to render into. A non-empty diff always
+/// lists its files, so the file list sidebar is accounted for.
+fn diff_render_width(app: &App) -> Option<u16> {
+    diff_content_width(app.terminal_area, true)
+}
 
 fn diff_mode(branch_diff: bool) -> DiffMode {
     if branch_diff {
@@ -35,6 +42,7 @@ fn load_remote_diff(
     pane_id: String,
 ) {
     let mode = diff_mode(branch_diff);
+    let width = diff_render_width(app);
     let cached = crate::remote::agents::cached_diff(&remote.at.remote, &remote.at.ws_id, mode);
     let view = match &cached {
         Some(diff) => {
@@ -42,11 +50,27 @@ fn load_remote_diff(
                 crate::remote::cache::now().saturating_sub(diff.fetched_at),
             );
             let note = format!("cached {age} ago, refreshing");
-            remote_diff_view(&remote, branch_diff, path, pane_id, Ok(diff), Some(&note))
+            remote_diff_view(
+                &remote,
+                branch_diff,
+                path,
+                pane_id,
+                Ok(diff),
+                Some(&note),
+                width,
+            )
         }
         None => {
             let fetching = format!("Fetching the diff from '{}'...", remote.at.remote);
-            remote_diff_view(&remote, branch_diff, path, pane_id, Err(&fetching), None)
+            remote_diff_view(
+                &remote,
+                branch_diff,
+                path,
+                pane_id,
+                Err(&fetching),
+                None,
+                width,
+            )
         }
     };
     app.view_mode = ViewMode::Diff(Box::new(view));
@@ -73,6 +97,7 @@ pub(super) fn apply_remote_diff(
     branch_diff: bool,
     result: Result<CachedDiff, String>,
 ) {
+    let width = diff_render_width(app);
     let ViewMode::Diff(ref view) = app.view_mode else {
         return;
     };
@@ -89,7 +114,7 @@ pub(super) fn apply_remote_diff(
         view.scroll,
     );
     let mut next = match result {
-        Ok(diff) => remote_diff_view(&remote, branch_diff, path, pane_id, Ok(&diff), None),
+        Ok(diff) => remote_diff_view(&remote, branch_diff, path, pane_id, Ok(&diff), None, width),
         Err(err) => {
             let mode = diff_mode(branch_diff);
             match crate::remote::agents::cached_diff(&remote.at.remote, ws_id, mode) {
@@ -98,11 +123,27 @@ pub(super) fn apply_remote_diff(
                         crate::remote::cache::now().saturating_sub(diff.fetched_at),
                     );
                     let note = format!("cached {age} ago; {} is unreachable", remote.at.remote);
-                    remote_diff_view(&remote, branch_diff, path, pane_id, Ok(&diff), Some(&note))
+                    remote_diff_view(
+                        &remote,
+                        branch_diff,
+                        path,
+                        pane_id,
+                        Ok(&diff),
+                        Some(&note),
+                        width,
+                    )
                 }
                 None => {
                     let message = format!("Could not fetch the diff: {err}");
-                    remote_diff_view(&remote, branch_diff, path, pane_id, Err(&message), None)
+                    remote_diff_view(
+                        &remote,
+                        branch_diff,
+                        path,
+                        pane_id,
+                        Err(&message),
+                        None,
+                        width,
+                    )
                 }
             }
         }
@@ -120,6 +161,7 @@ fn remote_diff_view(
     pane_id: String,
     diff: Result<&CachedDiff, &str>,
     note: Option<&str>,
+    width: Option<u16>,
 ) -> DiffView {
     let empty = if branch_diff {
         "No commits on this branch yet"
@@ -128,7 +170,7 @@ fn remote_diff_view(
     };
     let (mut content, lines_added, lines_removed, hunks) = match diff {
         Ok(diff) if diff.text.trim().is_empty() => (empty.to_string(), 0, 0, Vec::new()),
-        Ok(diff) => render_diff(diff.text.clone().into_bytes(), true)
+        Ok(diff) => render_diff(diff.text.clone().into_bytes(), true, width)
             .unwrap_or_else(|err| (err, 0, 0, Vec::new())),
         Err(message) => (message.to_string(), 0, 0, Vec::new()),
     };
@@ -204,7 +246,7 @@ fn reload_unstaged_diff(app: &mut App) {
 
     // Use empty diff_arg for unstaged changes only (git diff without args)
     // Include untracked files, parse hunks for patch mode
-    match get_diff_content(&path, "", true, true) {
+    match get_diff_content(&path, "", true, true, diff_render_width(app)) {
         Ok((content, lines_added, lines_removed, hunks)) => {
             let (content, line_count) = if content.trim().is_empty() {
                 ("No uncommitted changes".to_string(), 1)
@@ -546,6 +588,7 @@ impl DiffOps for App {
     /// Split the current hunk into smaller hunks if possible
     /// Returns true if the split was successful
     fn split_current_hunk(&mut self) -> bool {
+        let width = diff_render_width(self);
         if let ViewMode::Diff(ref mut diff) = self.view_mode {
             if !diff.patch_mode || diff.hunks.is_empty() {
                 return false;
@@ -554,7 +597,7 @@ impl DiffOps for App {
             let current_idx = diff.current_hunk;
             let current = &diff.hunks[current_idx];
 
-            if let Some(sub_hunks) = current.split() {
+            if let Some(sub_hunks) = current.split(width) {
                 let num_new_hunks = sub_hunks.len();
                 // Remove the original hunk and insert the split hunks
                 diff.hunks.remove(current_idx);
@@ -628,7 +671,8 @@ impl DiffOps for App {
         // which reloads and parses them on demand via reload_unstaged_diff()
         let include_untracked = !branch_diff;
         let parse_hunks = false;
-        match get_diff_content(path, &diff_arg, include_untracked, parse_hunks) {
+        let width = diff_render_width(self);
+        match get_diff_content(path, &diff_arg, include_untracked, parse_hunks, width) {
             Ok((content, lines_added, lines_removed, hunks)) => {
                 let (content, line_count) = if content.trim().is_empty() {
                     let msg = if branch_diff {

@@ -41,8 +41,9 @@ pub struct DiffHunk {
 
 impl DiffHunk {
     /// Attempt to split this hunk into smaller hunks if there are context lines between changes.
-    /// Returns None if the hunk cannot be split.
-    pub fn split(&self) -> Option<Vec<DiffHunk>> {
+    /// Returns None if the hunk cannot be split. Sub-hunks are rendered for a
+    /// panel `width` columns wide.
+    pub fn split(&self, width: Option<u16>) -> Option<Vec<DiffHunk>> {
         let lines: Vec<&str> = self.hunk_body.lines().collect();
         if lines.is_empty() {
             return None;
@@ -93,9 +94,14 @@ impl DiffHunk {
 
         for (end_idx, next_start) in &split_ranges {
             let sub_lines = &content_lines[start_idx..*end_idx];
-            if let Some(h) =
-                self.create_sub_hunk(sub_lines, old_start, new_start, start_idx, content_lines)
-            {
+            if let Some(h) = self.create_sub_hunk(
+                sub_lines,
+                old_start,
+                new_start,
+                start_idx,
+                content_lines,
+                width,
+            ) {
                 hunks.push(h);
             }
             start_idx = *next_start;
@@ -103,9 +109,14 @@ impl DiffHunk {
 
         // Final hunk: from last start to end
         let sub_lines = &content_lines[start_idx..];
-        if let Some(h) =
-            self.create_sub_hunk(sub_lines, old_start, new_start, start_idx, content_lines)
-        {
+        if let Some(h) = self.create_sub_hunk(
+            sub_lines,
+            old_start,
+            new_start,
+            start_idx,
+            content_lines,
+            width,
+        ) {
             hunks.push(h);
         }
 
@@ -120,6 +131,7 @@ impl DiffHunk {
         base_new_start: usize,
         offset: usize,
         all_lines: &[&str],
+        width: Option<u16>,
     ) -> Option<DiffHunk> {
         if lines.is_empty() {
             return None;
@@ -180,7 +192,7 @@ impl DiffHunk {
             .join("\n");
 
         let full_diff = format!("{}\n{}", self.file_header, hunk_body);
-        let rendered_content = render_through_delta(&full_diff);
+        let rendered_content = render_through_delta(&full_diff, width);
         let parsed_lines = parse_ansi_to_lines(&rendered_content);
 
         Some(DiffHunk {
@@ -360,37 +372,49 @@ pub fn has_delta() -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-/// Render diff content through delta for syntax highlighting
+/// Arguments for delta rendering into a panel `width` columns wide. Delta
+/// writes to a pipe, where it cannot detect a terminal width and falls back
+/// to 80 columns, so the width is passed explicitly when known.
+fn delta_args(width: Option<u16>) -> Vec<String> {
+    let mut args = vec!["--paging=never".to_string()];
+    if let Some(width) = width {
+        args.push("--width".to_string());
+        args.push(width.to_string());
+    }
+    args
+}
+
+/// Run delta on `content`, rendering for a panel `width` columns wide.
+fn run_delta(content: Vec<u8>, width: Option<u16>) -> std::io::Result<String> {
+    let mut delta = std::process::Command::new("delta")
+        .args(delta_args(width))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+
+    // Spawn thread to write stdin to avoid pipe deadlock on large diffs
+    if let Some(mut stdin) = delta.stdin.take() {
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = stdin.write_all(&content);
+        });
+    }
+
+    let output = delta.wait_with_output()?;
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+/// Render diff content through delta for syntax highlighting, for a panel
+/// `width` columns wide.
 /// Falls back to basic ANSI coloring if delta is not available
-pub fn render_through_delta(content: &str) -> String {
+pub fn render_through_delta(content: &str, width: Option<u16>) -> String {
     if content.is_empty() {
         return content.to_string();
     }
 
     if has_delta() {
-        let mut delta = match std::process::Command::new("delta")
-            .arg("--paging=never")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-        {
-            Ok(p) => p,
-            Err(_) => return apply_basic_diff_colors(content),
-        };
-
-        // Spawn thread to write stdin to avoid pipe deadlock on large diffs
-        if let Some(mut stdin) = delta.stdin.take() {
-            let content = content.to_string();
-            std::thread::spawn(move || {
-                use std::io::Write;
-                let _ = stdin.write_all(content.as_bytes());
-            });
-        }
-
-        match delta.wait_with_output() {
-            Ok(output) => String::from_utf8_lossy(&output.stdout).to_string(),
-            Err(_) => apply_basic_diff_colors(content),
-        }
+        run_delta(content.as_bytes().to_vec(), width)
+            .unwrap_or_else(|_| apply_basic_diff_colors(content))
     } else {
         apply_basic_diff_colors(content)
     }
@@ -416,7 +440,7 @@ pub fn apply_basic_diff_colors(content: &str) -> String {
 }
 
 /// Parse raw diff output into individual hunks for patch mode
-pub fn parse_diff_into_hunks(raw_diff: &str) -> Vec<DiffHunk> {
+pub fn parse_diff_into_hunks(raw_diff: &str, width: Option<u16>) -> Vec<DiffHunk> {
     let mut hunks = Vec::new();
     let mut current_file_header = String::new();
     let mut current_filename = String::new();
@@ -429,7 +453,7 @@ pub fn parse_diff_into_hunks(raw_diff: &str) -> Vec<DiffHunk> {
         let hunk_body = current_hunk_lines.join("\n");
         let (added, removed) = count_hunk_stats(&hunk_body);
         let full_diff = format!("{}\n{}", current_file_header, hunk_body);
-        let rendered_content = render_through_delta(&full_diff);
+        let rendered_content = render_through_delta(&full_diff, width);
         let parsed_lines = parse_ansi_to_lines(&rendered_content);
         hunks.push(DiffHunk {
             file_header: current_file_header.to_string(),
@@ -662,16 +686,18 @@ pub fn map_file_offsets(file_list: &mut [FileEntry], parsed_lines: &[Line]) {
     file_list.sort_by_key(|f| f.start_line);
 }
 
-/// Get diff content, optionally piped through delta for syntax highlighting
+/// Get diff content, optionally piped through delta for syntax highlighting,
+/// for a panel `width` columns wide.
 /// Returns (content, lines_added, lines_removed, hunks)
 pub fn get_diff_content(
     path: &Path,
     diff_arg: &str,
     include_untracked: bool,
     parse_hunks: bool,
+    width: Option<u16>,
 ) -> Result<(String, usize, usize, Vec<DiffHunk>), String> {
     let diff_content = raw_diff(path, diff_arg, include_untracked)?;
-    render_diff(diff_content, parse_hunks)
+    render_diff(diff_content, parse_hunks, width)
 }
 
 /// Uncolored `git diff <diff_arg>` of `path`, with untracked files as new
@@ -704,10 +730,11 @@ pub fn raw_diff(path: &Path, diff_arg: &str, include_untracked: bool) -> Result<
 }
 
 /// Colored display text of a raw diff, with its line counts and, when
-/// `parse_hunks`, its hunks.
+/// `parse_hunks`, its hunks, rendered for a panel `width` columns wide.
 pub fn render_diff(
     diff_content: Vec<u8>,
     parse_hunks: bool,
+    width: Option<u16>,
 ) -> Result<(String, usize, usize, Vec<DiffHunk>), String> {
     // Count stats before any transformation
     let (lines_added, lines_removed) = count_diff_stats(&diff_content);
@@ -715,7 +742,7 @@ pub fn render_diff(
     // Parse hunks from raw diff (before delta processing)
     let raw_diff = String::from_utf8_lossy(&diff_content).to_string();
     let hunks = if parse_hunks {
-        parse_diff_into_hunks(&raw_diff)
+        parse_diff_into_hunks(&raw_diff, width)
     } else {
         Vec::new()
     };
@@ -732,31 +759,10 @@ pub fn render_diff(
     }
 
     // Pipe through delta for syntax highlighting
-    let mut delta = std::process::Command::new("delta")
-        .arg("--paging=never")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Error running delta: {}", e))?;
+    let rendered =
+        run_delta(diff_content, width).map_err(|e| format!("Error running delta: {}", e))?;
 
-    // Spawn thread to write stdin to avoid pipe deadlock on large diffs
-    if let Some(mut stdin) = delta.stdin.take() {
-        std::thread::spawn(move || {
-            use std::io::Write;
-            let _ = stdin.write_all(&diff_content);
-        });
-    }
-
-    let delta_output = delta
-        .wait_with_output()
-        .map_err(|e| format!("Error reading delta output: {}", e))?;
-
-    Ok((
-        String::from_utf8_lossy(&delta_output.stdout).to_string(),
-        lines_added,
-        lines_removed,
-        hunks,
-    ))
+    Ok((rendered, lines_added, lines_removed, hunks))
 }
 
 /// Generate diff output for untracked files (new files not yet staged)
@@ -890,6 +896,16 @@ mod tests {
     }
 
     #[test]
+    fn delta_args_pass_the_panel_width() {
+        assert_eq!(delta_args(Some(148)), ["--paging=never", "--width", "148"]);
+    }
+
+    #[test]
+    fn delta_args_leave_the_width_to_delta_when_unknown() {
+        assert_eq!(delta_args(None), ["--paging=never"]);
+    }
+
+    #[test]
     fn test_diff_hunk_split_no_context_gap() {
         // Hunk with continuous changes - cannot split
         let hunk = DiffHunk {
@@ -901,7 +917,7 @@ mod tests {
             rendered_content: String::new(),
             parsed_lines: vec![],
         };
-        assert!(hunk.split().is_none());
+        assert!(hunk.split(None).is_none());
     }
 
     #[test]
@@ -916,7 +932,7 @@ mod tests {
             rendered_content: String::new(),
             parsed_lines: vec![],
         };
-        let result = hunk.split();
+        let result = hunk.split(None);
         assert!(result.is_some());
         let hunks = result.unwrap();
         assert_eq!(hunks.len(), 2);

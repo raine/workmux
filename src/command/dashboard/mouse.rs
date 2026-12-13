@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthStr;
 
 use super::actions::{Action, apply_action};
@@ -11,7 +11,7 @@ use super::app::{
 };
 use super::layout::{
     FOOTER_HELP_WIDTH, REMOTE_TIP_GUIDE_COLUMNS, REMOTE_TIP_HIDE_COLUMNS, RemoteTipFooter,
-    dashboard_content_areas, dashboard_outer_areas, remote_tip_footer,
+    dashboard_content_areas, dashboard_outer_areas, diff_view_areas, remote_tip_footer,
 };
 use crate::config::DashboardLayout;
 
@@ -651,17 +651,15 @@ fn diff_target_at(area: Rect, diff: &super::diff::DiffView, column: u16, row: u1
     if !contains(area, column, row) {
         return MouseTarget::None;
     }
-    let chunks = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(area);
-    if row == chunks[1].y {
+    let (_, footer, file_list) = diff_view_areas(area, !diff.file_list.is_empty());
+    if row == footer.y {
         return footer_target_at(area.x + 2, column, &diff_footer_items(diff));
     }
-    if diff.file_list.is_empty() {
+    let Some(file_list) = file_list else {
         return MouseTarget::Diff;
-    }
-    let content =
-        Layout::horizontal([Constraint::Min(40), Constraint::Percentage(25)]).split(chunks[0]);
-    if contains(content[1], column, row) {
-        let first_row = content[1].y.saturating_add(1);
+    };
+    if contains(file_list, column, row) {
+        let first_row = file_list.y.saturating_add(1);
         if row >= first_row {
             let index = usize::from(row - first_row);
             if index < diff.file_list.len() {

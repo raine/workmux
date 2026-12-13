@@ -2,60 +2,34 @@
 
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
+    layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span, Text},
     widgets::{Block, List, ListItem, Paragraph},
 };
 
 use super::super::diff::DiffView;
+use super::super::layout::diff_view_areas;
 use super::theme::ThemePalette;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Render the diff view (replaces the entire dashboard).
 pub fn render_diff_view(f: &mut Frame, diff: &mut DiffView, palette: &ThemePalette) {
-    let area = f.area();
-
-    // Layout: content area + footer
-    let chunks = Layout::vertical([
-        Constraint::Min(1),    // Content area
-        Constraint::Length(1), // Footer
-    ])
-    .split(area);
-
-    // Split content: File List (Right) + Diff (Left)
-    // Only show file list if there are files to display
     let has_files = !diff.file_list.is_empty();
-    let content_chunks = if has_files {
-        Layout::horizontal([
-            Constraint::Min(40),        // Diff content (takes remaining space)
-            Constraint::Percentage(25), // File list sidebar
-        ])
-        .split(chunks[0])
-    } else {
-        // No files - use full width for diff
-        Layout::horizontal([Constraint::Percentage(100)]).split(chunks[0])
-    };
-
-    let diff_area = content_chunks[0];
-    let file_list_area = if has_files {
-        Some(content_chunks[1])
-    } else {
-        None
-    };
+    let (diff_area, footer_area, file_list_area) = diff_view_areas(f.area(), has_files);
 
     // Update viewport height for scroll calculations (subtract 2 for borders)
     diff.viewport_height = diff_area.height.saturating_sub(2);
 
     if diff.patch_mode {
         // Patch mode with optional file list sidebar
-        render_patch_mode(f, diff, diff_area, chunks[1], palette);
+        render_patch_mode(f, diff, diff_area, footer_area, palette);
         if let Some(file_area) = file_list_area {
             render_file_list(f, diff, file_area, palette);
         }
     } else {
         // Normal diff mode with optional file list
-        render_normal_diff(f, diff, diff_area, chunks[1], palette);
+        render_normal_diff(f, diff, diff_area, footer_area, palette);
         if let Some(file_area) = file_list_area {
             render_file_list(f, diff, file_area, palette);
         }
