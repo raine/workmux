@@ -20,8 +20,21 @@ workmux resurrect [--dry-run]
 3. Matches each state file's working directory to a git worktree in the current repo
 4. Skips worktrees that are already open, no longer exist, or are the main worktree
 5. Opens each matched worktree with the resume arguments for the remembered agent
-6. Uses agent-specific behavior, such as Codex's resume subcommand with its last-session flag
-7. Cleans up consumed stale state files
+6. Cleans up consumed stale state files
+
+## Which conversation comes back
+
+When several agents ran in a worktree, `resurrect` restores the agent and
+conversation from the most recently active one.
+
+Claude Code and Codex resume that exact conversation (`claude --resume <id>`,
+`codex resume <id>`) when the status hooks recorded its ID and the conversation
+still exists for the worktree directory. Otherwise, and for other agents, the
+agent resumes its latest conversation in the directory, for example with
+`claude --continue` or `codex resume --last`.
+
+Only the first pane running the remembered agent resumes the recorded
+conversation. Other agent panes in the layout resume the latest conversation.
 
 Agent state from known earlier multiplexer boots is compacted to one recovery
 candidate per exact working directory. Unrestored worktrees remain recoverable

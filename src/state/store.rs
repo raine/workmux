@@ -251,6 +251,8 @@ fn read_agent_with_revision(path: &Path) -> Result<Option<(AgentState, FileRevis
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RecoveryAgentChoice {
     pub command: String,
+    /// Conversation the agent reported, resumable by ID for some agents.
+    pub session_id: Option<String>,
     updated_ts: u64,
     source_rank: u8,
 }
@@ -270,6 +272,7 @@ impl RecoveryAgentChoice {
         };
         Some(Self {
             command,
+            session_id: state.agent_session_id.clone(),
             updated_ts: state.updated_ts,
             source_rank,
         })
@@ -1996,6 +1999,36 @@ mod tests {
 
         // Should not error
         store.delete_agent(&key).unwrap();
+    }
+
+    #[test]
+    fn compaction_keeps_session_id_of_newest_agent_per_workdir() {
+        let (store, _dir) = test_store();
+        let mut older = test_agent_state(tmux_pane_key("%1"));
+        older.boot_id = Some("old".into());
+        older.agent_kind = Some("claude".into());
+        older.agent_session_id = Some("older-session".into());
+        older.updated_ts = 10;
+        let mut newer = older.clone();
+        newer.pane_key = tmux_pane_key("%2");
+        newer.agent_session_id = Some("newer-session".into());
+        newer.updated_ts = 20;
+        store.upsert_agent(&older).unwrap();
+        store.upsert_agent(&newer).unwrap();
+
+        store
+            .compact_context("tmux", "default", Some("new"))
+            .unwrap();
+
+        let records = store.resurrection_snapshot("tmux", "default").unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(matches!(
+            records[0].source,
+            AgentStateSource::Recovery { .. }
+        ));
+        let choice = RecoveryAgentChoice::from_state(&records[0].state).unwrap();
+        assert_eq!(choice.command, "claude");
+        assert_eq!(choice.session_id.as_deref(), Some("newer-session"));
     }
 
     #[test]

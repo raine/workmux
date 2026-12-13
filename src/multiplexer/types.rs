@@ -59,6 +59,11 @@ pub enum ResumeMode {
     Continue,
     /// Resume a specific forked session by UUID
     ForkSession(String),
+    /// Resume the recorded conversation `id` of `agent` in the first pane
+    /// running that agent. Other agent panes, and that pane when the agent
+    /// cannot resume by ID or no longer has the conversation for the launch
+    /// directory, resume as with `Continue`.
+    Session { agent: String, id: String },
 }
 
 /// Agent status representing the current state of an agent.

@@ -39,6 +39,16 @@ pub trait ConversationForker: Send + Sync {
     /// CLI args that resume a specific session in `worktree_path`
     /// (e.g., ["--resume", uuid])
     fn resume_args(&self, session_id: &str, worktree_path: &Path) -> Vec<String>;
+
+    /// CLI args that resume `session_id` itself in `worktree_path`, without
+    /// forking it, or `None` when the agent has no such form.
+    fn resume_in_place_args(
+        &self,
+        _session_id: &str,
+        _worktree_path: &Path,
+    ) -> Option<Vec<String>> {
+        None
+    }
 }
 
 /// Claude Code conversation forker
@@ -152,6 +162,10 @@ impl ConversationForker for ClaudeForker {
         // The conversation was copied into the target worktree's project
         // directory, so Claude resumes it wherever it is launched.
         vec!["--resume".to_string(), session_id.to_string()]
+    }
+
+    fn resume_in_place_args(&self, session_id: &str, _worktree_path: &Path) -> Option<Vec<String>> {
+        Some(vec!["--resume".to_string(), session_id.to_string()])
     }
 }
 
@@ -464,6 +478,15 @@ impl ConversationForker for CodexForker {
             session_id.to_string(),
         ]
     }
+
+    fn resume_in_place_args(&self, session_id: &str, worktree_path: &Path) -> Option<Vec<String>> {
+        Some(vec![
+            "resume".to_string(),
+            "-C".to_string(),
+            worktree_path.to_string_lossy().to_string(),
+            session_id.to_string(),
+        ])
+    }
 }
 
 /// Recursively collect `rollout-*.jsonl` files under `dir`.
@@ -522,6 +545,43 @@ pub fn resolve_forker(agent_name: &str) -> Option<Box<dyn ConversationForker>> {
         "pi" => Some(Box::new(PiForker::new())),
         _ => None,
     }
+}
+
+/// CLI args that resume `agent_name`'s conversation `session_id` in
+/// `launch_dir`.
+///
+/// Returns `None` when the agent cannot resume a conversation by ID, or when
+/// no conversation with exactly that ID is recorded for `launch_dir`, so the
+/// caller can fall back to resuming the latest conversation.
+pub fn recorded_session_resume_args(
+    agent_name: &str,
+    session_id: &str,
+    launch_dir: &Path,
+) -> Option<Vec<String>> {
+    let forker = resolve_forker(agent_name)?;
+    resume_in_place_with(forker.as_ref(), session_id, launch_dir)
+}
+
+fn resume_in_place_with(
+    forker: &dyn ConversationForker,
+    session_id: &str,
+    launch_dir: &Path,
+) -> Option<Vec<String>> {
+    let args = forker.resume_in_place_args(session_id, launch_dir)?;
+    // Agents record the directory they ran in, which may be the resolved
+    // form of a path reached through a symlink.
+    let canonical = launch_dir.canonicalize().ok();
+    let candidates = std::iter::once(launch_dir).chain(canonical.as_deref());
+    let found = candidates
+        .into_iter()
+        .any(|dir| match forker.find_conversation(dir, session_id) {
+            Ok(session) => session.is_some_and(|s| s.id == session_id && s.path.is_file()),
+            Err(error) => {
+                tracing::warn!(%error, session_id, "failed to look up recorded conversation");
+                false
+            }
+        });
+    found.then_some(args)
 }
 
 #[cfg(test)]
@@ -1121,5 +1181,77 @@ mod tests {
             .unwrap();
         assert!(session.is_some());
         assert_eq!(session.unwrap().id, "abc123-def456");
+    }
+
+    #[test]
+    fn claude_resumes_recorded_session_only_when_transcript_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let forker = ClaudeForker {
+            config_dir: tmp.path().to_path_buf(),
+        };
+        let worktree = Path::new("/test/project");
+        let project_dir = forker.project_dir_for(worktree);
+        fs::create_dir_all(&project_dir).unwrap();
+        fs::write(project_dir.join("session-ab.jsonl"), "{}").unwrap();
+
+        assert_eq!(
+            resume_in_place_with(&forker, "session-ab", worktree),
+            Some(vec!["--resume".to_string(), "session-ab".to_string()])
+        );
+        // A prefix of a recorded ID is a different conversation.
+        assert_eq!(resume_in_place_with(&forker, "session-a", worktree), None);
+        assert_eq!(resume_in_place_with(&forker, "missing", worktree), None);
+        assert_eq!(
+            resume_in_place_with(&forker, "session-ab", Path::new("/test/other")),
+            None
+        );
+    }
+
+    #[test]
+    fn codex_resumes_recorded_session_in_its_own_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let codex_home = tmp.path().join("codex");
+        let worktree = tmp.path().join("project");
+        let other = tmp.path().join("other");
+        fs::create_dir_all(&worktree).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let id = "11111111-1111-1111-1111-111111111111";
+        write_codex_rollout(
+            &codex_home,
+            "2026-08-11",
+            id,
+            &worktree,
+            serde_json::json!("cli"),
+            0,
+        );
+        let forker = codex_forker(&codex_home, None);
+
+        assert_eq!(
+            resume_in_place_with(&forker, id, &worktree),
+            Some(vec![
+                "resume".to_string(),
+                "-C".to_string(),
+                worktree.to_string_lossy().to_string(),
+                id.to_string(),
+            ])
+        );
+        assert_eq!(resume_in_place_with(&forker, id, &other), None);
+        assert_eq!(
+            resume_in_place_with(&forker, "22222222-2222-2222-2222-222222222222", &worktree),
+            None
+        );
+    }
+
+    #[test]
+    fn agents_without_in_place_resume_return_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            recorded_session_resume_args("pi", "session", tmp.path()),
+            None
+        );
+        assert_eq!(
+            recorded_session_resume_args("gemini", "session", tmp.path()),
+            None
+        );
     }
 }

@@ -697,6 +697,8 @@ pub trait Multiplexer: Send + Sync {
         let mut zoom_pane_id: Option<String> = None;
         let mut pane_ids: Vec<String> = vec![initial_pane_id.to_string()];
         let shell = self.get_default_shell()?;
+        // One recorded conversation resumes in at most one pane.
+        let mut session_resumed = false;
 
         for (i, pane_config) in panes.iter().enumerate() {
             let is_first = i == 0;
@@ -749,14 +751,29 @@ pub trait Multiplexer: Send + Sync {
                 if let Some(selected_agent) = resolved.selected_agent.as_mut() {
                     match &options.resume_mode {
                         crate::multiplexer::types::ResumeMode::Continue => {
-                            let profile = selected_agent.profile;
-                            if let Some(flag) = profile.continue_flag() {
-                                selected_agent.command.append_args_fragment(flag);
+                            append_continue_flag(selected_agent);
+                        }
+                        crate::multiplexer::types::ResumeMode::Session { agent, id } => {
+                            let resume_args = (!session_resumed && selected_agent.kind() == agent)
+                                .then(|| {
+                                    crate::multiplexer::conversation::recorded_session_resume_args(
+                                        agent,
+                                        id,
+                                        working_dir,
+                                    )
+                                })
+                                .flatten();
+                            if let Some(resume_args) = resume_args {
+                                session_resumed = true;
+                                selected_agent.command.args.extend(resume_args);
                             } else {
-                                tracing::warn!(
-                                    agent = profile.name(),
-                                    "agent does not support --continue, flag ignored"
+                                tracing::info!(
+                                    agent = selected_agent.kind(),
+                                    recorded_agent = agent.as_str(),
+                                    session_id = id.as_str(),
+                                    "recorded conversation not resumable here, continuing latest"
                                 );
+                                append_continue_flag(selected_agent);
                             }
                         }
                         crate::multiplexer::types::ResumeMode::ForkSession(session_id) => {
@@ -1219,6 +1236,19 @@ pub fn create_backend_for_instance(
         BackendType::Tmux => Arc::new(TmuxBackend::for_socket(instance)),
         BackendType::Zellij => Arc::new(zellij::ZellijBackend::for_session(instance)),
         _ => create_backend(backend_type),
+    }
+}
+
+/// Append the agent's flag for resuming its latest conversation.
+fn append_continue_flag(selected_agent: &mut agent::SelectedAgent) {
+    let profile = selected_agent.profile;
+    if let Some(flag) = profile.continue_flag() {
+        selected_agent.command.append_args_fragment(flag);
+    } else {
+        tracing::warn!(
+            agent = profile.name(),
+            "agent does not support --continue, flag ignored"
+        );
     }
 }
 
