@@ -26,6 +26,21 @@ from .support.executable import SCRIPT_RUNNER, install_script
 # Shell names to test - paths are discovered dynamically via shutil.which()
 SHELL_NAMES = ["bash", "zsh", "fish", "nu"]
 
+# Variables that relocate an agent's config directory away from $HOME.
+AGENT_CONFIG_ENV_VARS = {
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_CONFIG_DIR",
+    "CODEX_HOME",
+    "COPILOT_CONFIG_DIR",
+    "COPILOT_HOME",
+    "GEMINI_CLI_HOME",
+    "GEMINI_CONFIG_DIR",
+    "GROK_HOME",
+    "OPENCODE_CONFIG",
+    "OPENCODE_CONFIG_DIR",
+    "PI_CODING_AGENT_DIR",
+}
+
 
 @dataclass
 class ShellCommands:
@@ -185,6 +200,12 @@ class MuxEnvironment(ABC):
 
         # Base environment setup
         self.env = os.environ.copy()
+        # Agent config overrides take precedence over HOME, so inherited ones
+        # would point workmux at the developer's real agent config. Inherited
+        # WORKMUX_* variables would change workmux behavior under test.
+        for key in list(self.env):
+            if key in AGENT_CONFIG_ENV_VARS or key.startswith("WORKMUX_"):
+                del self.env[key]
         self.env["PATH"] = f"{self.fake_bin_dir}:{self.env.get('PATH', '')}"
         self.env["TMPDIR"] = str(self.tmp_path)
         self.env["HOME"] = str(self.home_path)
