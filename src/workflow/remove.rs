@@ -119,10 +119,12 @@ fn remove_with_hook_output(
     // "(detached)" exists elsewhere in the repository.
     let keep_branch = keep_branch || checked_out_branch.is_none();
 
-    // Safety Check: Prevent deleting the main branch by name (secondary check)
-    if checked_out_branch.as_deref() == Some(context.main_branch.as_str()) {
+    // Safety Check: Prevent deleting the main branch by name. A linked worktree
+    // on the main branch can still be removed when the branch is kept.
+    if !keep_branch && checked_out_branch.as_deref() == Some(context.main_branch.as_str()) {
         return Err(anyhow!(
-            "Cannot delete the main branch ('{}')",
+            "Cannot delete the main branch ('{}'). \
+            Use --keep-branch to remove the worktree while keeping the branch.",
             context.main_branch
         ));
     }

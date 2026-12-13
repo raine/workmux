@@ -245,6 +245,27 @@ def test_remove_cleans_all_state(mux_server, jj_repo, wm):
     assert_cleaned(mux_server, jj_repo, "feature")
 
 
+def test_remove_main_workspace_keeps_bookmark(mux_server, jj_repo, wm):
+    mux_server.run_command(["git", "checkout", "--detach"], cwd=jj_repo)
+    wm("add main --headless")
+    path = get_worktree_path(jj_repo, "main")
+    main = revision(mux_server, jj_repo, "main")
+
+    result = wm("remove main --force", expect_fail=True)
+    assert "--keep-branch" in result.stderr
+    assert path.exists()
+
+    wm("remove main --force --keep-branch")
+    assert not path.exists()
+    assert revision(mux_server, jj_repo, "main") == main
+    assert (
+        "main"
+        not in jj(
+            mux_server, jj_repo, "workspace", "list", "-T", 'name ++ "\\n"'
+        ).splitlines()
+    )
+
+
 @pytest.mark.parametrize("missing", [True, False])
 def test_remove_merged_workspace(mux_server, jj_repo, wm, missing):
     wm("add feature --headless")

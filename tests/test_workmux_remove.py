@@ -599,6 +599,43 @@ def test_remove_with_keep_branch_flag(
     assert branch_name in branch_list_result.stdout, "Branch should still exist"
 
 
+def test_remove_linked_worktree_on_main_branch(
+    mux_server: MuxEnvironment, workmux_exe_path: Path, mux_repo_path: Path
+):
+    """A linked worktree on the main branch is removable when the branch is kept."""
+    env = mux_server
+    window_name = get_window_name("main")
+    write_workmux_config(mux_repo_path)
+    env.run_command(["git", "switch", "-c", "dev"], cwd=mux_repo_path)
+    run_workmux_add(env, workmux_exe_path, mux_repo_path, "main")
+    worktree_path = get_worktree_path(mux_repo_path, "main")
+
+    result = run_workmux_command(
+        env, workmux_exe_path, mux_repo_path, "remove --force main", expect_fail=True
+    )
+    assert "Cannot delete the main branch" in result.stderr
+    assert "--keep-branch" in result.stderr
+    assert worktree_path.exists(), "Worktree should remain without --keep-branch"
+    assert window_name in env.list_windows(), "Window should remain"
+
+    run_workmux_remove(
+        env,
+        workmux_exe_path,
+        mux_repo_path,
+        "main",
+        force=True,
+        keep_branch=True,
+        from_window=window_name,
+    )
+
+    assert not worktree_path.exists(), "Worktree should be removed"
+    assert window_name not in env.list_windows(), "Window should be closed"
+    branch_list_result = env.run_command(
+        ["git", "branch", "--list", "main"], cwd=mux_repo_path
+    )
+    assert "main" in branch_list_result.stdout, "Main branch should be kept"
+
+
 def test_remove_checks_against_stored_base_branch(
     mux_server: MuxEnvironment, workmux_exe_path: Path, mux_repo_path: Path
 ):
