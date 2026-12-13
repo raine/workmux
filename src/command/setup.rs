@@ -3,12 +3,12 @@ use console::style;
 use std::io::{self, IsTerminal};
 
 use crate::agent_setup::{self, Agent, StatusCheck};
-use crate::skills;
+use crate::skills::{self, OverwritePolicy};
 use crate::ui::confirm::{self, ConfirmDefault};
 
-pub fn run(hooks_only: bool, skills_only: bool) -> Result<()> {
-    if !io::stdin().is_terminal() {
-        anyhow::bail!("workmux setup requires an interactive terminal");
+pub fn run(hooks_only: bool, skills_only: bool, yes: bool) -> Result<()> {
+    if !yes && !io::stdin().is_terminal() {
+        anyhow::bail!("workmux setup requires an interactive terminal (use --yes to skip prompts)");
     }
 
     // If neither flag is set, do both
@@ -29,20 +29,20 @@ pub fn run(hooks_only: bool, skills_only: bool) -> Result<()> {
     }
 
     if do_hooks {
-        run_hooks_setup(&checks)?;
+        run_hooks_setup(&checks, yes)?;
     }
 
     if do_skills {
         if do_hooks {
             println!();
         }
-        run_skills_setup(&checks)?;
+        run_skills_setup(&checks, yes)?;
     }
 
     Ok(())
 }
 
-fn run_hooks_setup(checks: &[agent_setup::AgentCheck]) -> Result<()> {
+fn run_hooks_setup(checks: &[agent_setup::AgentCheck], yes: bool) -> Result<()> {
     println!();
     println!("  {}", style("Status Tracking").bold().cyan());
     println!();
@@ -103,10 +103,12 @@ fn run_hooks_setup(checks: &[agent_setup::AgentCheck]) -> Result<()> {
     agent_setup::print_description("");
     println!();
 
-    if confirm::confirm(
-        "Install or update status tracking hooks?",
-        ConfirmDefault::Yes,
-    )? {
+    if yes
+        || confirm::confirm(
+            "Install or update status tracking hooks?",
+            ConfirmDefault::Yes,
+        )?
+    {
         let mut any_failed = false;
         for check in &needs_setup {
             match agent_setup::install(check.agent) {
@@ -126,7 +128,7 @@ fn run_hooks_setup(checks: &[agent_setup::AgentCheck]) -> Result<()> {
     Ok(())
 }
 
-fn run_skills_setup(checks: &[agent_setup::AgentCheck]) -> Result<()> {
+fn run_skills_setup(checks: &[agent_setup::AgentCheck], yes: bool) -> Result<()> {
     println!("  {}", style("Skills").bold().cyan());
     println!();
 
@@ -168,10 +170,15 @@ fn run_skills_setup(checks: &[agent_setup::AgentCheck]) -> Result<()> {
     );
     println!();
 
-    if confirm::confirm("Install bundled skills?", ConfirmDefault::Yes)? {
+    let policy = if yes {
+        OverwritePolicy::Overwrite
+    } else {
+        OverwritePolicy::Ask
+    };
+    if yes || confirm::confirm("Install bundled skills?", ConfirmDefault::Yes)? {
         let mut any_failed = false;
         for agent in &skill_agents {
-            match skills::install_skills(*agent) {
+            match skills::install_skills(*agent, policy) {
                 Ok(msg) => println!("  {}", msg),
                 Err(e) => {
                     println!("  {} {}: {}", style("✗").red(), agent.name(), e);

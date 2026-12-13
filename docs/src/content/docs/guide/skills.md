@@ -62,6 +62,8 @@ workmux setup --skills
 
 This detects installed Claude Code, OpenCode, Pi, and Oh My Pi agents and copies skills to the right location. The setup wizard also offers skill installation on first run.
 
+If you edited an installed bundled skill, `workmux setup` shows the diff and asks before replacing it. `workmux setup --skills --yes` skips the prompts and replaces locally edited bundled skills, so use it only when you don't need to keep those edits.
+
 You can also copy skills manually from [`skills/`](https://github.com/raine/workmux/tree/main/skills) to your skills directory:
 
 **Claude Code**: `~/.claude/skills/` (or project `.claude/skills/`). If `CLAUDE_CONFIG_DIR` is set, `workmux setup --skills` installs to `$CLAUDE_CONFIG_DIR/skills/` instead.

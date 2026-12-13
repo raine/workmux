@@ -642,7 +642,8 @@ pub fn prompt_wizard() -> Result<()> {
 
             if confirm::confirm("Install skills?", ConfirmDefault::Yes)? {
                 for agent in &skill_agents {
-                    match crate::skills::install_skills(*agent) {
+                    match crate::skills::install_skills(*agent, crate::skills::OverwritePolicy::Ask)
+                    {
                         Ok(msg) => println!("  {}", msg),
                         Err(e) => println!("  {} {}: {}", style("✗").red(), agent.name(), e),
                     }

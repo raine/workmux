@@ -192,6 +192,15 @@ pub fn needs_install(agent: Agent) -> bool {
     })
 }
 
+/// What to do when an installed skill differs from the bundled version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverwritePolicy {
+    /// Show the diff and ask before replacing the file.
+    Ask,
+    /// Replace the file without asking.
+    Overwrite,
+}
+
 enum InstallOutcome {
     Installed,
     AlreadyUpToDate,
@@ -201,19 +210,24 @@ enum InstallOutcome {
 
 /// Install all bundled skills to the given agent's skills directory, and
 /// as commands to its [`commands_dir`].
-pub fn install_skills(agent: Agent) -> Result<String> {
+pub fn install_skills(agent: Agent, policy: OverwritePolicy) -> Result<String> {
     let dirs = install_dirs(agent);
     if dirs.is_empty() {
         return Ok(format!("{} does not support skills", agent.name()));
     }
     let summaries = dirs
         .iter()
-        .map(|(layout, base_dir)| install_at(*layout, base_dir, agent.name()))
+        .map(|(layout, base_dir)| install_at(*layout, base_dir, agent.name(), policy))
         .collect::<Result<Vec<_>>>()?;
     Ok(summaries.join("\n  "))
 }
 
-fn install_at(layout: Layout, base_dir: &Path, agent_name: &str) -> Result<String> {
+fn install_at(
+    layout: Layout,
+    base_dir: &Path,
+    agent_name: &str,
+    policy: OverwritePolicy,
+) -> Result<String> {
     let mut installed = 0u32;
     let mut up_to_date = 0u32;
     let mut updated = 0u32;
@@ -231,11 +245,21 @@ fn install_at(layout: Layout, base_dir: &Path, agent_name: &str) -> Result<Strin
             if existing == skill.content {
                 InstallOutcome::AlreadyUpToDate
             } else {
-                print_skill_diff(&label, &existing, skill.content);
-                if confirm_overwrite(&label)? {
+                let overwrite = match policy {
+                    OverwritePolicy::Overwrite => true,
+                    OverwritePolicy::Ask => {
+                        print_skill_diff(&label, &existing, skill.content);
+                        confirm_overwrite(&label)?
+                    }
+                };
+                if overwrite {
                     fs::write(&path, skill.content)
                         .with_context(|| format!("Failed to write {}", path.display()))?;
-                    println!("  {} updated {}", style("✓").green(), label);
+                    let note = match policy {
+                        OverwritePolicy::Overwrite => "replaced locally modified",
+                        OverwritePolicy::Ask => "updated",
+                    };
+                    println!("  {} {} {}", style("✓").green(), note, label);
                     InstallOutcome::Updated
                 } else {
                     InstallOutcome::Skipped
@@ -418,6 +442,34 @@ fn confirm_overwrite(label: &str) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_install_at_overwrite_replaces_modified_skill() {
+        let temp = tempfile::tempdir().unwrap();
+        let skill = &BUNDLED_SKILLS[0];
+        let path = temp.path().join(Layout::SkillDir.file(skill.name));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "locally edited").unwrap();
+
+        let summary = install_at(
+            Layout::SkillDir,
+            temp.path(),
+            "Test",
+            OverwritePolicy::Overwrite,
+        )
+        .unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), skill.content);
+        let installed = BUNDLED_SKILLS.len() - 1;
+        assert!(
+            summary.ends_with(&format!("{installed} installed, 1 updated")),
+            "unexpected summary: {summary}"
+        );
+        for other in &BUNDLED_SKILLS[1..] {
+            let other_path = temp.path().join(Layout::SkillDir.file(other.name));
+            assert_eq!(fs::read_to_string(other_path).unwrap(), other.content);
+        }
+    }
 
     #[test]
     fn test_bundled_skills_not_empty() {
@@ -640,12 +692,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().join("command");
 
-        let result = install_at(Layout::CommandFile, &base, "OpenCode").unwrap();
+        let result =
+            install_at(Layout::CommandFile, &base, "OpenCode", OverwritePolicy::Ask).unwrap();
         assert!(result.contains("6 installed"), "{result}");
         let merge = std::fs::read_to_string(base.join("merge.md")).unwrap();
         assert_eq!(merge, BUNDLED_SKILLS[0].content);
 
-        let result = install_at(Layout::CommandFile, &base, "OpenCode").unwrap();
+        let result =
+            install_at(Layout::CommandFile, &base, "OpenCode", OverwritePolicy::Ask).unwrap();
         assert!(result.contains("6 up to date"), "{result}");
 
         let result = remove_at(Layout::CommandFile, base.clone(), "OpenCode").unwrap();
