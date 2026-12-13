@@ -325,7 +325,7 @@ customize.
 | `window_prefix`    | Prefix for tmux window/session names. Supports `{project}`.                                           | `wm-`                       |
 | `mode`             | Tmux mode (`window` or `session`)                                                                     | `window`                    |
 | `default_session`  | Session to return to when a workmux session closes (session mode)                                     | Previous session            |
-| `window_placement` | New tmux window placement (`after_current` or `rightmost`)                                            | `after_current`             |
+| `window_placement` | New tmux window placement (`after_current`, `rightmost`, or `after:N`)                                | `after_current`             |
 | `agent`            | Default agent for `<agent>` placeholder                                                               | `claude`                    |
 | `agents`         | Named agent commands ([docs](https://workmux.dev/guide/agents#named-agents), global-only)       | `{}`                        |
 | `merge_strategy`           | Default merge strategy (`merge`, `rebase`, `squash`)                                                  | `merge`                     |

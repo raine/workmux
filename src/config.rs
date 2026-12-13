@@ -1524,13 +1524,49 @@ impl<'de> serde::Deserialize<'de> for ThemeConfig {
 
 /// Placement for new tmux windows in window mode.
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
+#[serde(try_from = "String", into = "String")]
 pub enum WindowPlacement {
     /// Place the new window immediately after the calling window.
     #[default]
     AfterCurrent,
     /// Place the new window after the rightmost window in the current session.
     Rightmost,
+    /// Place the new window immediately after window index N in the current
+    /// session (`after:N`). Later windows shift right; if no window N exists,
+    /// tmux creates the new window at index N.
+    AfterIndex(u32),
+}
+
+impl TryFrom<String> for WindowPlacement {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "after_current" => Ok(Self::AfterCurrent),
+            "rightmost" => Ok(Self::Rightmost),
+            other => other
+                .strip_prefix("after:")
+                .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|n| n.parse().ok())
+                .map(Self::AfterIndex)
+                .ok_or_else(|| {
+                    format!(
+                        "invalid window_placement '{other}': expected after_current, \
+                         rightmost, or after:<window index> (e.g. after:4)"
+                    )
+                }),
+        }
+    }
+}
+
+impl From<WindowPlacement> for String {
+    fn from(placement: WindowPlacement) -> Self {
+        match placement {
+            WindowPlacement::AfterCurrent => "after_current".into(),
+            WindowPlacement::Rightmost => "rightmost".into(),
+            WindowPlacement::AfterIndex(index) => format!("after:{index}"),
+        }
+    }
 }
 
 /// An SSH-reachable host that can run agents, defined under `remotes:` in the
@@ -3759,7 +3795,7 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 # default_session: main
 
 # Placement for new tmux windows in window mode.
-# Options: after_current (default), rightmost
+# Options: after_current (default), rightmost, after:<N> (after window index N)
 # window_placement: rightmost
 
 # Custom tmux pane layout (mutually exclusive with 'windows').
@@ -4972,6 +5008,55 @@ mod tests {
 
         let rightmost: Config = serde_yaml::from_str("window_placement: rightmost").unwrap();
         assert_eq!(rightmost.window_placement(), WindowPlacement::Rightmost);
+
+        let after_index: Config = serde_yaml::from_str("window_placement: after:4").unwrap();
+        assert_eq!(
+            after_index.window_placement(),
+            WindowPlacement::AfterIndex(4)
+        );
+
+        let after_zero: Config = serde_yaml::from_str("window_placement: after:0").unwrap();
+        assert_eq!(
+            after_zero.window_placement(),
+            WindowPlacement::AfterIndex(0)
+        );
+    }
+
+    #[test]
+    fn window_placement_rejects_invalid_values() {
+        for value in [
+            "after:",
+            "after:-1",
+            "after:+4",
+            "after: 4",
+            "after:4x",
+            "after:abc",
+            "after:99999999999",
+            "after",
+            "left",
+        ] {
+            let yaml = format!("window_placement: \"{value}\"");
+            let err = serde_yaml::from_str::<Config>(&yaml)
+                .expect_err(&format!("{value} should be rejected"))
+                .to_string();
+            assert!(
+                err.contains("after:<window index>"),
+                "unexpected error for {value}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn window_placement_serializes_round_trip() {
+        for placement in [
+            WindowPlacement::AfterCurrent,
+            WindowPlacement::Rightmost,
+            WindowPlacement::AfterIndex(4),
+        ] {
+            let yaml = serde_yaml::to_string(&placement).unwrap();
+            let parsed: WindowPlacement = serde_yaml::from_str(&yaml).unwrap();
+            assert_eq!(parsed, placement);
+        }
     }
 
     #[test]

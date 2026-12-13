@@ -1214,6 +1214,12 @@ impl Multiplexer for TmuxBackend {
             ));
         }
 
+        if let WindowPlacement::AfterIndex(index) = placement {
+            // An index target with `new-window -a` inserts after that window,
+            // or creates the window at that index when it is free.
+            return Ok(Some(format!("{session_id}:{index}")));
+        }
+
         let ids = self.tmux_query(&["list-windows", "-t", &session_id, "-F", "#{window_id}"])?;
         let rightmost = ids
             .lines()

@@ -78,7 +78,7 @@ Most options have sensible defaults. You only need to configure what you want to
 | `worktree_dir`     | Directory for worktrees (absolute or relative). Supports `~` and `{project}`.          | `<project>__worktrees/`     |
 | `nerdfont`         | Enable nerdfont icons (prompted on first run)                                          | Prompted                    |
 | `window_prefix`    | Override tmux window/session prefix. Supports `{project}`.                             | Icon or `wm-`               |
-| `window_placement` | New tmux window placement (`after_current` or `rightmost`)                             | `after_current`             |
+| `window_placement` | New tmux window placement. See [window placement](#window-placement).                  | `after_current`             |
 | `agent`            | Default agent for `<agent>` placeholder                                                | `claude`                    |
 | `agents`           | Named agent commands (global-only). See [named agents](/guide/agents/#named-agents).   | `{}`                        |
 | `prompt_file_only` | Write prompt files without injecting into agent commands                               | `false`                     |
@@ -95,6 +95,26 @@ regardless of the currently checked-out branch. Workmux uses configured
 local Git state and does not fetch. An explicit `workmux add --base` takes
 precedence. When `base_branch` is omitted, new branches use the checked-out
 branch.
+
+### Window placement
+
+`window_placement` controls where `workmux add` creates its tmux window in window mode:
+
+| Value           | New window position                                                  |
+| --------------- | -------------------------------------------------------------------- |
+| `after_current` | Right after the window you ran the command from (default)            |
+| `rightmost`     | After the last window in the current session                         |
+| `after:N`       | Right after window index `N` in the current session (e.g. `after:4`) |
+
+`after:N` keeps a block of fixed windows at the start of the session and puts workmux windows right after it:
+
+```yaml
+window_placement: after:4
+```
+
+Each new window takes index `N+1`, and the windows after it shift right until tmux reaches a free index. The newest workmux window is therefore always at `N+1`. If no window `N` exists, tmux creates the new window at index `N`.
+
+Placement only applies to tmux in window mode. Other backends ignore it, and so does tmux with `mode: session`, `--session`, and `--parent-session`.
 
 ### Project names and worktree paths
 

@@ -235,7 +235,7 @@ pub struct CreateWindowParams<'a> {
     pub name: &'a str,
     /// Working directory for the window
     pub cwd: &'a std::path::Path,
-    /// Optional window ID to insert after (for ordering)
+    /// Optional tmux window target (ID or `session:index`) to insert after
     pub after_window: Option<&'a str>,
 }
 

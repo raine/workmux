@@ -235,6 +235,59 @@ class TestWorktreeCreation:
         )
 
     @pytest.mark.tmux_only
+    def test_add_after_index_window_placement(
+        self, mux_server: MuxEnvironment, workmux_exe_path, mux_repo_path
+    ):
+        """Verifies that window_placement: after:N inserts after window index N."""
+        env = cast(TmuxEnvironment, mux_server)
+
+        def indexed_windows() -> dict[str, int]:
+            lines = env.tmux(
+                ["list-windows", "-t", "test", "-F", "#{window_index} #{window_name}"]
+            ).stdout.splitlines()
+            return {
+                name: int(index)
+                for index, name in (line.split(" ", 1) for line in lines)
+            }
+
+        caller_index = min(indexed_windows().values())
+        fixed_index = caller_index + 1
+        env.tmux(["new-window", "-d", "-t", f"test:{fixed_index}", "-n", "fixed"])
+        env.tmux(["new-window", "-d", "-t", "test:20", "-n", "parked"])
+
+        write_workmux_config(mux_repo_path, window_placement=f"after:{fixed_index}")
+        run_workmux_add(env, workmux_exe_path, mux_repo_path, "feature-first")
+        env.tmux(["select-window", "-t", f"test:{caller_index}"])
+        run_workmux_add(env, workmux_exe_path, mux_repo_path, "feature-second")
+
+        windows = indexed_windows()
+        assert windows["fixed"] == fixed_index
+        assert windows[get_window_name("feature-second")] == fixed_index + 1
+        assert windows[get_window_name("feature-first")] == fixed_index + 2
+        assert windows["parked"] == 20
+
+    @pytest.mark.tmux_only
+    def test_add_after_missing_index_creates_window_at_index(
+        self, mux_server: MuxEnvironment, workmux_exe_path, mux_repo_path
+    ):
+        """Verifies that after:N creates the window at index N when it is free."""
+        env = cast(TmuxEnvironment, mux_server)
+
+        write_workmux_config(mux_repo_path, window_placement="after:15")
+        run_workmux_add(env, workmux_exe_path, mux_repo_path, "feature-missing")
+
+        index = env.tmux(
+            [
+                "display-message",
+                "-p",
+                "-t",
+                f"=test:{get_window_name('feature-missing')}",
+                "#{window_index}",
+            ]
+        ).stdout.strip()
+        assert index == "15"
+
+    @pytest.mark.tmux_only
     @pytest.mark.parametrize("window_placement", ["after_current", "rightmost"])
     def test_add_without_tmux_pane_uses_sole_session(
         self,

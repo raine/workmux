@@ -152,6 +152,7 @@ pub trait Multiplexer: Send + Sync {
         match placement {
             WindowPlacement::AfterCurrent => self.current_window_id(),
             WindowPlacement::Rightmost => self.rightmost_window_id(),
+            WindowPlacement::AfterIndex(_) => Ok(None),
         }
     }
 
