@@ -22,9 +22,16 @@ editUrl: https://github.com/raine/workmux/edit/main/CHANGELOG.md
 <!-- skipped: v0.1.25 -->
 <!-- skipped: v0.1.8 -->
 
-## Unreleased
+## v0.1.287 (2026-12-14)
 
+- Add `window_placement: after:N` to put new workmux windows right after a fixed tmux window index, so they land after a block of windows you keep at the start of the session. ([#382](https://github.com/raine/workmux/issues/382))
+- Add `workmux setup --yes` to run setup without a terminal or prompts, for scripts and tools like Nix/home-manager. It replaces locally edited bundled skills without asking. ([#386](https://github.com/raine/workmux/issues/386))
+- `workmux resurrect` now reopens the conversation each Claude Code or Codex pane was running, not the newest one in the worktree. It falls back to the old behavior if that conversation no longer exists. ([#380](https://github.com/raine/workmux/issues/380))
 - Make delta use the full width of the dashboard diff panel, so side-by-side diffs no longer stop at 80 columns or get cut off in narrow terminals. The width is set when the diff opens; reopen the diff after resizing the terminal. ([#384](https://github.com/raine/workmux/issues/384))
+- Fix agent status flipping to done mid-turn when the pane's agent runs another agent itself, such as `claude -p` or `codex exec` from a tool call.
+- Allow `workmux remove --keep-branch` on a worktree checked out on the main branch. ([#383](https://github.com/raine/workmux/issues/383))
+- jj: Stop refusing to remove or merge every workspace when the base branch history has immutable divergent commits. ([#387](https://github.com/raine/workmux/pull/387))
+- jj: Make `remove` and `rebase` work with workspaces created from a remote bookmark base such as `main@origin`. ([#387](https://github.com/raine/workmux/pull/387))
 
 ## v0.1.286 (2026-12-01)
 
