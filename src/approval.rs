@@ -5,6 +5,7 @@
 //! recorded as `waiting` instead, with the matched line as the reason.
 
 use regex::Regex;
+use std::sync::OnceLock;
 use tracing::warn;
 
 /// Closing lines of a message that are checked, counted from the bottom.
@@ -54,7 +55,7 @@ pub fn decide_turn_end(
 /// bottom up, normalised for display.
 pub fn find_reason(text: &str, regexes: &[Regex]) -> Option<String> {
     text.lines()
-        .map(clean_line)
+        .map(|line| clean_line(&strip_ansi(line)))
         .filter(|line| !line.is_empty())
         .rev()
         .take(SCAN_LINES)
@@ -69,6 +70,16 @@ fn clean_line(line: &str) -> String {
     line.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn strip_ansi(text: &str) -> String {
+    static OSC_SEQUENCE: OnceLock<Regex> = OnceLock::new();
+    let osc_sequence = OSC_SEQUENCE.get_or_init(|| {
+        Regex::new(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+            .expect("static OSC sequence regex is valid")
+    });
+    let without_osc = osc_sequence.replace_all(text, "");
+    console::strip_ansi_codes(&without_osc).into_owned()
+}
+
 fn truncate(line: &str) -> String {
     if line.chars().count() <= MAX_REASON_CHARS {
         return line.to_string();
@@ -81,12 +92,23 @@ fn truncate(line: &str) -> String {
 /// Drop the agent's input box and everything below it: the last horizontal
 /// rule that is followed by a prompt line.
 pub fn strip_input_box(capture: &str) -> String {
+    let capture = strip_ansi(capture);
     let lines: Vec<&str> = capture.lines().collect();
     let cut = (0..lines.len())
         .rev()
         .find(|&i| is_rule(lines[i]) && next_is_prompt(&lines[i + 1..]))
+        .or_else(|| opencode_box_start(&lines))
         .unwrap_or(lines.len());
     lines[..cut].join("\n")
+}
+
+fn opencode_box_start(lines: &[&str]) -> Option<usize> {
+    let rule_index = (0..lines.len())
+        .rev()
+        .find(|&i| lines[i].trim().starts_with("╹▀▀▀"))?;
+    lines[..rule_index]
+        .iter()
+        .position(|line| line.trim().starts_with('┃'))
 }
 
 fn is_rule(line: &str) -> bool {
@@ -156,10 +178,36 @@ mod tests {
     }
 
     #[test]
+    fn osc_sequences_do_not_break_approval_matching() {
+        let patterns = vec![r"\?\s*$".to_string()];
+        let message = "\x1b]0;title\x07Shall I proceed?\x1b]0;\x07";
+        assert_eq!(
+            decide_turn_end(&patterns, Some(message), || None),
+            Some("Shall I proceed?".to_string())
+        );
+    }
+
+    #[test]
     fn blank_hook_message_falls_back_to_capture() {
         let capture = "⏺ ⏸ Approval needed: test?\n\n────────\n❯ \n────────\n  ? for shortcuts\n";
         let reason = decide_turn_end(&marker(), Some("  "), || Some(capture.to_string()));
         assert_eq!(reason.as_deref(), Some("⏸ Approval needed: test?"));
+    }
+
+    #[test]
+    fn opencode_capture_matches_colored_question_before_input_box() {
+        let question = "\x1b[38;2;238;238;238mbranch, ... after re-review?\x1b[38;2;255;255;255m";
+        let capture = format!(
+            "{question}\n\n▣  Build · GLM-5.4 · 6m 15s\n\
+             ┃ Type a message\n┃\n┃\n┃\n┃\n┃\n┃\n┃\n┃\n┃\n┃\n\
+             ╹▀▀▀▀▀▀▀▀▀▀▀\n~/repo/path\n"
+        );
+        let patterns = vec![r"\?\s*$".to_string()];
+
+        assert_eq!(
+            decide_turn_end(&patterns, None, || Some(capture)),
+            Some("branch, ... after re-review?".to_string())
+        );
     }
 
     #[test]
