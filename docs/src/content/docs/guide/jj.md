@@ -69,7 +69,7 @@ Pre-merge hooks run after bookmark preparation and before integration. If the ma
 
 Merge refuses work that jj recorded with unresolved conflicts, a conflicted bookmark, or divergent changes, and explains how to fix it. Merge and squash conflicts leave the target unchanged. Rebase conflicts remain in the workspace for you to resolve. Follow the error's instructions, inspect `jj status`, resolve the conflicts, and retry.
 
-A workspace whose commits were rewritten from another workspace is stale. workmux updates it before using it, snapshotting its files first. Edits made to a stale workspace before that update end up in a divergent commit; merge refuses until you keep one version.
+A workspace whose commits were rewritten from another workspace is stale. workmux updates it before using it, snapshotting its files first. Edits made to a stale workspace before that update end up in a divergent commit; merge refuses until you keep one version. Only mutable commits are checked: divergent commits that are already immutable, for example in the base branch's history, do not block merge or remove.
 
 After `--squash --keep`, rebase the kept workspace before continuing:
 
@@ -77,13 +77,13 @@ After `--squash --keep`, rebase the kept workspace before continuing:
 jj rebase -b @ -d main
 ```
 
-Replace `main` with your merge target. To rebase without merging or cleanup, use `workmux rebase [name]`; it rebases the workspace onto its saved local base or the configured main branch.
+Replace `main` with your merge target. To rebase without merging or cleanup, use `workmux rebase [name]`; it rebases the workspace onto its saved base or the configured main branch. The saved base can be a local bookmark or a remote bookmark such as `main@origin`.
 
 ## Cleanup
 
 A successful merge removes the workspace directory, forgets the jj workspace, deletes its bookmark, and closes its managed terminal window unless you use `--keep`.
 
-`workmux remove [name]` checks that your workspace's commits are reachable from its base bookmark, even if the working copy is immutable. It refuses unsaved changes and does not require the workspace bookmark to still exist. `--keep-branch` can retain unmerged commits by advancing the workspace bookmark. If you moved the bookmark to unrelated history, workmux leaves it there.
+`workmux remove [name]` checks that your workspace's commits are reachable from its base bookmark, even if the working copy is immutable. For a workspace created with `--base main@origin`, the base is the remote bookmark, so run `jj git fetch` after your work is pushed and merged. It refuses unsaved changes and does not require the workspace bookmark to still exist. `--keep-branch` can retain unmerged commits by advancing the workspace bookmark. If you moved the bookmark to unrelated history, workmux leaves it there.
 
 A successful `merge --squash` cleans up immediately. After `merge --squash --keep`, the original commits are not ancestors of the squashed result, so a later `remove` can refuse. Check the target's contents before using `remove --force`. Force discards the workspace without checking integration or advancing its bookmark.
 

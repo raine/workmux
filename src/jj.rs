@@ -149,19 +149,68 @@ fn commit_id(dir: &Path, revset: &str) -> Result<String> {
 /// Fail when a local bookmark points at more than one commit, which revsets
 /// naming it cannot resolve.
 fn ensure_not_conflicted(dir: &Path, bookmark: &str) -> Result<()> {
-    let targets = log(
-        dir,
-        &format!("bookmarks(exact:{})", quoted(bookmark)),
-        r#"commit_id.short() ++ "\n""#,
-    )?;
+    ensure_single_target(dir, bookmark, &local_bookmark(bookmark))
+}
+
+/// Resolve a stored base to its revset and fail when it points at more than
+/// one commit.
+fn ensure_base_not_conflicted(dir: &Path, base: &str) -> Result<String> {
+    let revset = base_revset(dir, base)?;
+    ensure_single_target(dir, base, &revset)?;
+    Ok(revset)
+}
+
+fn ensure_single_target(dir: &Path, bookmark: &str, revset: &str) -> Result<()> {
+    let targets = log(dir, revset, r#"commit_id.short() ++ "\n""#)?;
     if targets.len() > 1 {
+        let fix = if revset.starts_with("remote_bookmarks(") {
+            "Run 'jj git fetch' to update it".to_string()
+        } else {
+            format!("Choose its target with 'jj bookmark set {bookmark} -r <revision>'")
+        };
         bail!(
-            "Bookmark '{bookmark}' is conflicted ({}). Choose its target with \
-             'jj bookmark set {bookmark} -r <revision>' and retry.",
+            "Bookmark '{bookmark}' is conflicted ({}). {fix} and retry.",
             targets.join(", ")
         );
     }
     Ok(())
+}
+
+fn local_bookmark(name: &str) -> String {
+    format!("bookmarks(exact:{})", quoted(name))
+}
+
+/// Revset for a stored workspace base: a local bookmark of that name, or else
+/// a remote bookmark when the base has the form `<bookmark>@<remote>`. A base
+/// that matches neither gives the local bookmark revset, which is empty.
+fn base_revset(dir: &Path, base: &str) -> Result<String> {
+    resolve_base(base, |revset| non_empty(dir, revset))
+}
+
+fn resolve_base(base: &str, exists: impl Fn(&str) -> Result<bool>) -> Result<String> {
+    let local = local_bookmark(base);
+    if exists(&local)? {
+        return Ok(local);
+    }
+    if let Some((name, remote)) = base.rsplit_once('@')
+        && !name.is_empty()
+        && !remote.is_empty()
+    {
+        let revset = format!(
+            "remote_bookmarks(exact:{}, remote=exact:{})",
+            quoted(name),
+            quoted(remote)
+        );
+        if exists(&revset)? {
+            return Ok(revset);
+        }
+    }
+    Ok(local)
+}
+
+/// Whether a stored base names an existing local or remote bookmark.
+pub fn base_exists(dir: &Path, base: &str) -> Result<bool> {
+    non_empty(dir, &base_revset(dir, base)?)
 }
 
 fn bookmark_names(dir: &Path, revset: &str) -> Result<Vec<String>> {
@@ -381,16 +430,16 @@ pub fn check_removal(path: &Path, bookmark: &str, keep: bool) -> Result<()> {
     }
     let base = git::get_branch_base_in(bookmark, Some(path))
         .or_else(|_| git::get_default_branch_in(Some(path)))?;
-    ensure_not_conflicted(path, &base)?;
+    let target = ensure_base_not_conflicted(path, &base)?;
     if base == bookmark {
         bail!("Workspace cannot prove integration into its own bookmark");
     }
-    let target = format!("bookmarks(exact:{})", quoted(&base));
     let history = format!(
         "({} | (@ ~ (empty() & description(exact:\"\") ~ merges())))",
         tip.commit
     );
-    if non_empty(path, &format!("::{history} & divergent()"))? {
+    // Immutable divergent commits are already in the base and cannot be fixed.
+    if non_empty(path, &format!("::{history} & divergent() & mutable()"))? {
         bail!("Workspace has divergent changes");
     }
     if keep {
@@ -493,9 +542,10 @@ pub fn prepare_merge(request: &MergeRequest<'_>) -> Result<()> {
     } = *request;
 
     let tip = workspace_tip(workspace_root)?;
+    // Immutable divergent commits are already in the base and cannot be fixed.
     let divergent = log(
         workspace_root,
-        &format!("(::{} | @) & divergent()", tip.commit),
+        &format!("(::{} | @) & divergent() & mutable()", tip.commit),
         r#"commit_id.short() ++ "\n""#,
     )?;
     if !divergent.is_empty() {
@@ -858,14 +908,12 @@ pub fn exclude_ignored_symlinks(source_root: &Path, links: &[(PathBuf, PathBuf)]
 
 /// Rebase all work of a workspace onto `base`.
 pub fn rebase_workspace(workspace_root: &Path, base: &str) -> Result<()> {
+    let target = ensure_base_not_conflicted(workspace_root, base)?;
     jj(workspace_root)
-        .args(&["rebase", "-b", "@", "-d", &quoted(base)])
+        .args(&["rebase", "-b", "@", "-d", &target])
         .run()
         .with_context(|| format!("Failed to rebase onto '{base}'"))?;
-    if non_empty(
-        workspace_root,
-        &format!("({}..@) & conflicts()", quoted(base)),
-    )? {
+    if non_empty(workspace_root, &format!("({target}..@) & conflicts()"))? {
         bail!(
             "Rebase produced conflicts in the workspace at '{}'. Resolve them there (see 'jj status').",
             workspace_root.display()
@@ -895,6 +943,48 @@ mod tests {
         assert_eq!(quoted("feature/x"), "\"feature/x\"");
         assert_eq!(quoted(r#"a"b\c"#), r#""a\"b\\c""#);
         assert_eq!(working_copy("ws"), "\"ws\"@");
+    }
+
+    fn resolve_with(base: &str, existing: &[&str]) -> String {
+        resolve_base(base, |revset| Ok(existing.contains(&revset))).unwrap()
+    }
+
+    #[test]
+    fn resolves_local_and_remote_bookmark_bases() {
+        let main = r#"bookmarks(exact:"main")"#;
+        let main_origin = r#"remote_bookmarks(exact:"main", remote=exact:"origin")"#;
+        assert_eq!(resolve_with("main", &[main, main_origin]), main);
+        assert_eq!(
+            resolve_with("main@origin", &[main, main_origin]),
+            main_origin
+        );
+
+        // A local bookmark whose name contains '@' wins over a remote bookmark.
+        let local_at = r#"bookmarks(exact:"main@origin")"#;
+        assert_eq!(
+            resolve_with("main@origin", &[local_at, main_origin]),
+            local_at
+        );
+
+        // Splits at the last '@', and quotes each part.
+        assert_eq!(
+            resolve_with(
+                r#"a@b"c@up"#,
+                &[r#"remote_bookmarks(exact:"a@b\"c", remote=exact:"up")"#]
+            ),
+            r#"remote_bookmarks(exact:"a@b\"c", remote=exact:"up")"#
+        );
+
+        // A missing base keeps the empty local bookmark revset.
+        assert_eq!(resolve_with("main@origin", &[]), local_at);
+        assert_eq!(
+            resolve_with("missing", &[]),
+            r#"bookmarks(exact:"missing")"#
+        );
+        assert_eq!(
+            resolve_with("@origin", &[]),
+            r#"bookmarks(exact:"@origin")"#
+        );
     }
 
     #[test]
