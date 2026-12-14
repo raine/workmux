@@ -156,6 +156,7 @@ struct AgentRowData {
     pr_title: String,
     pr_issues: String,
     window_index_label: String,
+    window_name: String,
     status_spans: Vec<(String, Style)>,
     duration_line: Line<'static>,
     title: String,
@@ -171,6 +172,7 @@ struct AgentColumnWidths {
     pr: u16,
     pr_title: u16,
     pr_issues: u16,
+    window_name: u16,
     title: u16,
     prompt: u16,
 }
@@ -234,6 +236,7 @@ fn agent_cell(column: AgentColumn, row: &AgentRowData, palette: &ThemePalette) -
         AgentColumn::Window => {
             Cell::from(row.window_index_label.clone()).style(Style::default().fg(palette.dimmed))
         }
+        AgentColumn::WindowName => Cell::from(row.window_name.clone()),
         AgentColumn::Status => Cell::from(format::spans_to_line(row.status_spans.clone())),
         AgentColumn::Time => Cell::from(row.duration_line.clone()),
         AgentColumn::Title => Cell::from(row.title.clone()),
@@ -291,6 +294,7 @@ fn agent_column_constraints(
             AgentColumn::PrIssues if index == last_column => Constraint::Fill(1),
             AgentColumn::PrIssues => Constraint::Length(widths.pr_issues),
             AgentColumn::Window => Constraint::Length(4), // window index
+            AgentColumn::WindowName => Constraint::Length(widths.window_name),
             AgentColumn::Status => Constraint::Length(8), // fixed (icons)
             AgentColumn::Time => Constraint::Length(10),  // HH:MM:SS + padding
             // A Fill column absorbs slack at its own position, which would
@@ -328,6 +332,7 @@ fn build_agent_table(
             AgentColumn::PrTitle => format::ResourceHeaderCell::Plain("PR Title"),
             AgentColumn::PrIssues => format::ResourceHeaderCell::Plain("PR Issues"),
             AgentColumn::Window => format::ResourceHeaderCell::Plain("Win"),
+            AgentColumn::WindowName => format::ResourceHeaderCell::Plain("Window Name"),
             AgentColumn::Status => format::ResourceHeaderCell::Plain("Status"),
             AgentColumn::Time => format::ResourceHeaderCell::Plain("Time"),
             AgentColumn::Title => format::ResourceHeaderCell::Plain("Title"),
@@ -516,6 +521,7 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
                     .window_index
                     .map(|index| index.to_string())
                     .unwrap_or_default(),
+                window_name: agent.window_name.clone(),
                 status_spans,
                 duration_line,
                 title,
@@ -573,6 +579,8 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
     let max_pr_title_width = format::calc_column_width(&pr_titles, 8, 60, 1);
     let pr_issues: Vec<String> = row_data.iter().map(|r| r.pr_issues.clone()).collect();
     let max_pr_issues_width = format::calc_column_width(&pr_issues, 9, 40, 1);
+    let window_names: Vec<String> = row_data.iter().map(|r| r.window_name.clone()).collect();
+    let max_window_name_width = format::calc_column_width(&window_names, 11, 40, 1);
 
     // Title width, used when the title is not the trailing column and so has to
     // size to its content. Capped to leave room for the columns after it.
@@ -589,6 +597,7 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
         pr: max_pr_width as u16,
         pr_title: max_pr_title_width,
         pr_issues: max_pr_issues_width,
+        window_name: max_window_name_width,
         title: max_title_width,
         prompt: max_prompt_width,
     };
@@ -989,6 +998,7 @@ mod tests {
             pr_title: "fix the dashboard".to_string(),
             pr_issues: "#308 #270".to_string(),
             window_index_label: "3".to_string(),
+            window_name: "API review".to_string(),
             status_spans: vec![("work".to_string(), Style::default())],
             duration_line: format::elapsed_time_line("00:42".to_string(), Some(42), palette),
             title: "the title".to_string(),
@@ -1010,6 +1020,7 @@ mod tests {
                 pr: 5,
                 pr_title: 20,
                 pr_issues: 12,
+                window_name: 12,
                 title: 12,
                 prompt: 6,
             },
@@ -1137,6 +1148,7 @@ mod tests {
             pr: 5,
             pr_title: 20,
             pr_issues: 12,
+            window_name: 12,
             title: 12,
             prompt: 60,
         }
@@ -1266,6 +1278,13 @@ mod tests {
             render_line(&[AgentColumn::Window, AgentColumn::Worktree], 1),
             "3    wt"
         );
+    }
+
+    #[test]
+    fn agents_table_shows_window_name_after_title_when_configured() {
+        let columns: Vec<AgentColumn> = serde_yaml::from_str("[title, window_name]").unwrap();
+        assert_eq!(render_line(&columns, 0), "Title        Window Name");
+        assert_eq!(render_line(&columns, 1), "the title    API review");
     }
 
     #[test]

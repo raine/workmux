@@ -321,6 +321,8 @@ pub enum AgentColumn {
     PrIssues,
     /// Multiplexer window index, as shown in the tmux status bar.
     Window,
+    /// Multiplexer window name.
+    WindowName,
     /// Agent status (icons).
     Status,
     /// Time elapsed in the current status.
@@ -3946,6 +3948,7 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 # Preview size (10-90): larger = more preview, less table. Use +/- keys to adjust.
 # Columns of the agents table, in display order. Omit a column to hide it:
 # number, project, worktree, git, pr, status, time, title.
+# Append window_name to also show the multiplexer window name.
 # Worktree columns: number, project, worktree, git, pr, mux, age, agent.
 # Default sort mode for the agent list: priority (default), project, recency, natural.
 # Used only when no sort preference has been persisted in the dashboard.

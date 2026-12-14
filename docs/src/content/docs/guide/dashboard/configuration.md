@@ -67,21 +67,22 @@ dashboard:
     [number, window, status, title, project, worktree, git, pr, time]
 ```
 
-| Column      | Content                                          |
-| ----------- | ------------------------------------------------ |
-| `number`    | Jump key of the row, shown under the `#` header  |
-| `project`   | Project name                                     |
-| `worktree`  | Worktree name, with a pane number when it splits |
-| `machine`   | Remote server the agent runs on, or `local`      |
-| `git`       | Branch state, staged and unstaged changes        |
-| `pr`        | Pull request number and check status             |
-| `pr_title`  | Pull request title                               |
-| `pr_issues` | Issues closed by the pull request                |
-| `window`    | Multiplexer window index                         |
-| `status`    | Agent status icons                               |
-| `time`      | Time since the last status change                |
-| `title`     | Agent session title                              |
-| `prompt`    | Latest prompt you sent to the agent              |
+| Column        | Content                                          |
+| ------------- | ------------------------------------------------ |
+| `number`      | Jump key of the row, shown under the `#` header  |
+| `project`     | Project name                                     |
+| `worktree`    | Worktree name, with a pane number when it splits |
+| `machine`     | Remote server the agent runs on, or `local`      |
+| `git`         | Branch state, staged and unstaged changes        |
+| `pr`          | Pull request number and check status             |
+| `pr_title`    | Pull request title                               |
+| `pr_issues`   | Issues closed by the pull request                |
+| `window`      | Multiplexer window index                         |
+| `window_name` | Multiplexer window name                          |
+| `status`      | Agent status icons                               |
+| `time`        | Time since the last status change                |
+| `title`       | Agent session title                              |
+| `prompt`      | Latest prompt you sent to the agent              |
 
 A column left out of the list is not rendered, so `agent_columns: [worktree, status, title]` gives a table of just those three. Repeating a column has no effect, and an empty list falls back to the default order.
 
