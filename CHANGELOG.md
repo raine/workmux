@@ -22,6 +22,11 @@ editUrl: https://github.com/raine/workmux/edit/main/CHANGELOG.md
 <!-- skipped: v0.1.25 -->
 <!-- skipped: v0.1.8 -->
 
+## v0.1.288 (2026-12-14)
+
+- Harden prompt handling when launching agents.
+- Harden shell sessions in container sandboxes.
+
 ## v0.1.287 (2026-12-14)
 
 - Add `window_placement: after:N` to put new workmux windows right after a fixed tmux window index, so they land after a block of windows you keep at the start of the session. ([#382](https://github.com/raine/workmux/issues/382))
