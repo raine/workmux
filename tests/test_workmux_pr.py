@@ -10,8 +10,10 @@ from .conftest import (
     get_window_name,
     get_worktree_path,
     install_fake_gh_cli,
+    poll_until,
     run_workmux_command,
     setup_git_repo,
+    write_workmux_config,
 )
 from .support.pr import (
     commit_file,
@@ -568,3 +570,76 @@ def test_headless_add_pr_with_custom_branch_name(
         ["git", "rev-parse", "HEAD"], cwd=worktree_path
     ).stdout.strip()
     assert head == feature_commit
+
+
+def test_add_pr_hostile_branch_name_does_not_inject_shell_command(
+    mux_server, workmux_exe_path, remote_repo_path
+):
+    """GHSA-x5cg-rh88-9rvf: a PR branch containing $(...) must not execute on the host."""
+    env = mux_server
+    repo_path = env.tmp_path
+    setup_git_repo(repo_path, env.env)
+
+    hostile_branch = "x$(touch${IFS}pwned)"
+    setup_pr_remote_and_branch(env, repo_path, remote_repo_path, hostile_branch)
+    install_fake_pr_view(env, branch=hostile_branch)
+
+    # Install a fake `claude` executable in PATH that records its prompt arg.
+    bin_dir = env.tmp_path.parent / "fake-bin"
+    bin_dir.mkdir(exist_ok=True)
+    fake_claude = bin_dir / "claude"
+    fake_claude.write_text(
+        '#!/bin/sh\nprintf %s "$2" > received_prompt.txt\n',
+        encoding="utf-8",
+    )
+    fake_claude.chmod(0o755)
+    env.env["PATH"] = f"{bin_dir}:{env.env['PATH']}"
+
+    write_workmux_config(
+        repo_path,
+        agent="claude",
+        panes=[{"command": "<agent>", "focus": True}],
+        env=env,
+    )
+
+    run_workmux_command(
+        env,
+        workmux_exe_path,
+        repo_path,
+        'add --pr 123 -p "review this PR"',
+    )
+
+    worktree_path = get_worktree_path(repo_path, "x-touch-ifs-pwned")
+    assert worktree_path.exists()
+
+    received = worktree_path / "received_prompt.txt"
+    assert poll_until(lambda: received.exists(), timeout=10.0), (
+        "fake claude never wrote received_prompt.txt"
+    )
+    assert received.read_text(encoding="utf-8") == "review this PR"
+    assert not (worktree_path / "pwned").exists(), (
+        "PR branch name injected a shell command that executed on the host!"
+    )
+
+
+def test_add_pr_rejects_leading_dash_head_branch(
+    mux_server, workmux_exe_path, remote_repo_path
+):
+    """A PR whose headRefName starts with '-' must be rejected before checkout."""
+    env = mux_server
+    repo_path = env.tmp_path
+    setup_git_repo(repo_path, env.env)
+
+    setup_pr_remote(env, repo_path, remote_repo_path)
+    install_fake_pr_view(env, branch="-evil-flag")
+
+    result = run_workmux_command(
+        env,
+        workmux_exe_path,
+        repo_path,
+        "add --pr 123",
+        expect_fail=True,
+    )
+
+    assert result.exit_code != 0
+    assert "invalid head branch name" in result.stderr

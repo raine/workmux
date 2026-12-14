@@ -72,8 +72,12 @@ fn run_pre_remove_hooks(
 /// Handles both legacy fixed names and timestamped names:
 /// workmux-prompt-{name}.md and workmux-prompt-{name}-{timestamp}.md
 fn cleanup_prompt_files(branch_name: &str) {
+    let safe_branch_name = super::setup::sanitize_branch_for_filename(branch_name);
+    if safe_branch_name.is_empty() {
+        return;
+    }
     let temp_dir = std::env::temp_dir();
-    let prefix = format!("workmux-prompt-{}", branch_name);
+    let prefix = format!("workmux-prompt-{}", safe_branch_name);
     if let Ok(entries) = std::fs::read_dir(&temp_dir) {
         for entry in entries.flatten() {
             let path = entry.path();

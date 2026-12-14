@@ -65,7 +65,7 @@ pub trait AgentProfile: Send + Sync {
     ///
     /// Returns the CLI fragment to append (e.g., `-- "$(cat PROMPT.md)"`).
     fn prompt_argument(&self, prompt_path: &str) -> String {
-        format!("-- \"$(cat {})\"", prompt_path)
+        format!("-- {}", cat_prompt_substitution(prompt_path))
     }
 
     /// Subcommand to insert after the executable when launching.
@@ -103,6 +103,20 @@ pub trait AgentProfile: Send + Sync {
     fn skill_invocation(&self, _name: &str, _args: &str) -> Option<String> {
         None
     }
+}
+
+/// Format a POSIX command substitution that reads `prompt_path` safely.
+///
+/// Always shell-quotes `prompt_path` (single-quoting when it contains any
+/// character outside `[A-Za-z0-9._/-]`) and prefixes paths starting with `-`
+/// with `./` so `cat` never interprets them as options.
+fn cat_prompt_substitution(prompt_path: &str) -> String {
+    let safe_path = if prompt_path.starts_with('-') {
+        format!("./{prompt_path}")
+    } else {
+        prompt_path.to_string()
+    };
+    format!("\"$(cat {})\"", crate::shell::shell_quote(&safe_path))
 }
 
 /// `prefix` + `name`, then `args` after a space.
@@ -167,7 +181,7 @@ impl AgentProfile for GeminiProfile {
     }
 
     fn prompt_argument(&self, prompt_path: &str) -> String {
-        format!("-i \"$(cat {})\"", prompt_path)
+        format!("-i {}", cat_prompt_substitution(prompt_path))
     }
 
     fn auto_name_command(&self) -> Option<&'static str> {
@@ -196,7 +210,7 @@ impl AgentProfile for CopilotProfile {
     }
 
     fn prompt_argument(&self, prompt_path: &str) -> String {
-        format!("--interactive=\"$(cat {})\"", prompt_path)
+        format!("--interactive={}", cat_prompt_substitution(prompt_path))
     }
 
     fn continue_flag(&self) -> Option<&'static str> {
@@ -220,7 +234,7 @@ impl AgentProfile for AntigravityProfile {
     }
 
     fn prompt_argument(&self, prompt_path: &str) -> String {
-        format!("-i \"$(cat {})\"", prompt_path)
+        format!("-i {}", cat_prompt_substitution(prompt_path))
     }
 
     fn auto_name_command(&self) -> Option<&'static str> {
@@ -244,7 +258,7 @@ impl AgentProfile for OpenCodeProfile {
     }
 
     fn prompt_argument(&self, prompt_path: &str) -> String {
-        format!("--prompt \"$(cat {})\"", prompt_path)
+        format!("--prompt {}", cat_prompt_substitution(prompt_path))
     }
 
     fn auto_name_command(&self) -> Option<&'static str> {
@@ -327,7 +341,7 @@ impl AgentProfile for KiroProfile {
     }
 
     fn prompt_argument(&self, prompt_path: &str) -> String {
-        format!("\"$(cat {})\"", prompt_path)
+        cat_prompt_substitution(prompt_path)
     }
 
     fn auto_name_command(&self) -> Option<&'static str> {
@@ -351,7 +365,7 @@ impl AgentProfile for VibeProfile {
     }
 
     fn prompt_argument(&self, prompt_path: &str) -> String {
-        format!("\"$(cat {})\"", prompt_path)
+        cat_prompt_substitution(prompt_path)
     }
 
     fn continue_flag(&self) -> Option<&'static str> {
@@ -375,7 +389,7 @@ impl AgentProfile for GrokProfile {
     }
 
     fn prompt_argument(&self, prompt_path: &str) -> String {
-        format!("\"$(cat {})\"", prompt_path)
+        cat_prompt_substitution(prompt_path)
     }
 
     fn continue_flag(&self) -> Option<&'static str> {
@@ -395,7 +409,7 @@ impl AgentProfile for PiProfile {
     }
 
     fn prompt_argument(&self, prompt_path: &str) -> String {
-        format!("\"$(cat {})\"", prompt_path)
+        cat_prompt_substitution(prompt_path)
     }
 
     fn auto_name_command(&self) -> Option<&'static str> {
@@ -423,7 +437,7 @@ impl AgentProfile for OmpProfile {
     }
 
     fn prompt_argument(&self, prompt_path: &str) -> String {
-        format!("\"$(cat {})\"", prompt_path)
+        cat_prompt_substitution(prompt_path)
     }
 
     fn auto_name_command(&self) -> Option<&'static str> {
@@ -1364,5 +1378,75 @@ mod tests {
             command.shell_string(),
             "env ANTHROPIC_AUTH_TOKEN=$ANTHROPIC_AUTH_TOKEN claude"
         );
+    }
+
+    #[test]
+    fn prompt_argument_shell_quotes_hostile_paths_across_all_profiles() {
+        let hostile = ".workmux/PROMPT-attacker-x$(touch${IFS}pwned)'`id`'.md";
+        let expected_quoted = crate::shell::shell_quote(hostile);
+
+        for profile in PROFILES
+            .iter()
+            .copied()
+            .chain(std::iter::once(&DefaultProfile as &dyn AgentProfile))
+        {
+            let arg = profile.prompt_argument(hostile);
+            assert!(
+                arg.contains(&format!("$(cat {expected_quoted})")),
+                "profile {} did not shell-quote prompt path: {arg}",
+                profile.name()
+            );
+
+            let dash_arg = profile.prompt_argument("-evil$(id).md");
+            assert!(
+                dash_arg.contains("$(cat './-evil$(id).md')"),
+                "profile {} did not guard leading-dash prompt path: {dash_arg}",
+                profile.name()
+            );
+        }
+    }
+
+    #[test]
+    fn prompt_argument_prevents_shell_command_execution() {
+        let temp = tempfile::tempdir().unwrap();
+        let marker = temp.path().join("pwned");
+        let filename = "PROMPT-owner-x$(touch${IFS}pwned)'`touch${IFS}pwned`';.md";
+        let prompt_path = temp.path().join(filename);
+        let expected_content = "review this PR safely";
+        std::fs::write(&prompt_path, expected_content).unwrap();
+
+        for profile in PROFILES
+            .iter()
+            .copied()
+            .chain(std::iter::once(&DefaultProfile as &dyn AgentProfile))
+        {
+            let arg = profile.prompt_argument(filename);
+            // Simulate the pane shell evaluating `<agent> <prompt_argument>` by
+            // invoking a shell function that prints the last argument.
+            let script = format!("f() {{ eval 'printf %s \"$'\"$#\"'\"'; }}; f {arg}");
+            let output = std::process::Command::new("sh")
+                .current_dir(temp.path())
+                .arg("-c")
+                .arg(&script)
+                .output()
+                .expect("sh execution failed");
+            assert!(
+                output.status.success(),
+                "profile {} failed under sh: {}",
+                profile.name(),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                !marker.exists(),
+                "profile {} executed injected command!",
+                profile.name()
+            );
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert!(
+                stdout.ends_with(expected_content),
+                "profile {} read unexpected content: {stdout:?}",
+                profile.name()
+            );
+        }
     }
 }

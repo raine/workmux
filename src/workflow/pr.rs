@@ -170,6 +170,26 @@ fn fork_local_branch_name(owner: &str, branch: &str) -> String {
     format!("{}-{}", owner, branch)
 }
 
+/// Validate a PR head branch name returned by a forge before using it as a
+/// git ref or local branch name.
+pub(crate) fn validate_pr_branch_name(
+    branch: &str,
+    workdir: Option<&std::path::Path>,
+) -> Result<()> {
+    let branch_ref = format!("refs/heads/{branch}");
+    if branch.is_empty()
+        || branch.starts_with('-')
+        || !git::unattended_git(workdir)?
+            .args(["check-ref-format", &branch_ref])
+            .output()?
+            .status
+            .success()
+    {
+        return Err(anyhow!("Pull request has an invalid head branch name"));
+    }
+    Ok(())
+}
+
 /// Build the remote-tracking base ref for a PR target branch. GitHub PRs are
 /// opened against the repository reachable through `origin`, so the target
 /// branch lives there even when the head comes from a fork remote.
@@ -202,6 +222,7 @@ pub fn resolve_pr_ref(
         github::get_pr_details(pr_number)
     })
     .with_context(|| format!("Failed to fetch details for PR #{}", pr_number))?;
+    validate_pr_branch_name(&pr_details.head_ref_name, None)?;
 
     // Display PR information
     eprintln!("PR #{}: {}", pr_number, pr_details.title);
@@ -267,6 +288,7 @@ pub fn resolve_pr_ref_dry_run(
         github::get_pr_details(pr_number)
     })
     .with_context(|| format!("Failed to fetch details for PR #{}", pr_number))?;
+    validate_pr_branch_name(&pr_details.head_ref_name, None)?;
     eprintln!("PR #{}: {}", pr_number, pr_details.title);
     eprintln!("Author: {}", pr_details.author.login);
     eprintln!("Branch: {}", pr_details.head_ref_name);
@@ -832,5 +854,28 @@ mod tests {
         // Should error out, not fallback to local branch creation
         assert!(err.to_string().contains("Failed to fetch"));
         assert!(err.to_string().contains("origin"));
+    }
+
+    #[test]
+    fn validate_pr_branch_name_accepts_valid_and_rejects_invalid() {
+        for valid in ["main", "feature/foo", "release/1.0", "fix_bug-123"] {
+            assert!(
+                validate_pr_branch_name(valid, None).is_ok(),
+                "expected valid branch: {valid}"
+            );
+        }
+        for invalid in [
+            "",
+            "-leading-dash",
+            "--orphan",
+            "bad..ref",
+            "has space",
+            "a@{b}",
+        ] {
+            assert!(
+                validate_pr_branch_name(invalid, None).is_err(),
+                "expected invalid branch to be rejected: {invalid}"
+            );
+        }
     }
 }

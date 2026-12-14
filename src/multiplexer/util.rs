@@ -1001,4 +1001,25 @@ mod tests {
             "env API_KEY=secret claude --verbose"
         );
     }
+
+    #[test]
+    fn resolve_pane_command_quotes_hostile_prompt_path() {
+        let working_dir = PathBuf::from("/tmp/worktree/sub");
+        let prompt = PathBuf::from("/tmp/dir with $(touch pwned)/PROMPT.md");
+        let config = config_with_agent("claude");
+        let resolved = resolve_pane_command_with_config(
+            Some("<agent>"),
+            true,
+            Some(&prompt),
+            &working_dir,
+            &config,
+            None,
+            "/bin/zsh",
+        )
+        .unwrap();
+        assert_eq!(
+            resolved.command,
+            " claude -- \"$(cat '/tmp/dir with $(touch pwned)/PROMPT.md')\""
+        );
+    }
 }

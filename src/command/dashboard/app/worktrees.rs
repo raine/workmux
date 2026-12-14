@@ -135,6 +135,10 @@ fn run_add_worktree_job(
 
             let pr_details = crate::github::get_pr_details_in(Some(&repo_path), pr_number)
                 .with_context(|| format!("Failed to fetch PR #{}", pr_number))?;
+            crate::workflow::pr::validate_pr_branch_name(
+                &pr_details.head_ref_name,
+                Some(&repo_path),
+            )?;
 
             let current_repo_owner = git::get_repo_owner_in(Some(&repo_path))
                 .context("Failed to determine repository owner")?;
