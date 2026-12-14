@@ -1292,6 +1292,44 @@ pub fn deny_mode_run_flags() -> Vec<String> {
     ]
 }
 
+/// Build the argument list for executing a command inside a running container
+/// (`docker exec` / `podman exec` / `container exec`).
+///
+/// Always passes `--user <uid>:<gid>` for the current host user so exec
+/// sessions run as the unprivileged agent user rather than inheriting root
+/// (and `CAP_NET_ADMIN`) from containers that started as root in network deny
+/// mode.
+pub fn build_container_exec_args(
+    runtime: SandboxRuntime,
+    container_name: &str,
+    shell_cmd: &str,
+) -> Vec<String> {
+    let uid = unsafe { libc::getuid() };
+    let gid = unsafe { libc::getgid() };
+    build_container_exec_args_for_user(runtime, container_name, shell_cmd, uid, gid)
+}
+
+fn build_container_exec_args_for_user(
+    _runtime: SandboxRuntime,
+    container_name: &str,
+    shell_cmd: &str,
+    uid: libc::uid_t,
+    gid: libc::gid_t,
+) -> Vec<String> {
+    // Docker, Podman, and Apple Container all accept:
+    //   <runtime> exec -it --user <uid>:<gid> <container> bash -c <cmd>
+    vec![
+        "exec".to_string(),
+        "-it".to_string(),
+        "--user".to_string(),
+        format!("{uid}:{gid}"),
+        container_name.to_string(),
+        "bash".to_string(),
+        "-c".to_string(),
+        shell_cmd.to_string(),
+    ]
+}
+
 use crate::shell::shell_escape;
 
 /// Shell words that start the sandbox supervisor, resolved through `PATH`.
@@ -2831,5 +2869,100 @@ mod tests {
             !args_str.contains("pi-agent-bin"),
             "omp agent should not have pi bin overlay"
         );
+    }
+
+    // --- Container exec tests (GHSA-7p2r-384w-vgrg) ---
+
+    #[test]
+    fn test_build_container_exec_args_for_user_all_runtimes() {
+        for runtime in [
+            SandboxRuntime::Docker,
+            SandboxRuntime::Podman,
+            SandboxRuntime::AppleContainer,
+        ] {
+            let args =
+                build_container_exec_args_for_user(runtime, "wm-feature-42", "id -u", 501, 20);
+            assert_eq!(
+                args,
+                vec![
+                    "exec",
+                    "-it",
+                    "--user",
+                    "501:20",
+                    "wm-feature-42",
+                    "bash",
+                    "-c",
+                    "id -u",
+                ],
+                "unexpected exec args for {runtime:?}"
+            );
+            let user_idx = args.iter().position(|a| a == "--user").unwrap();
+            let container_idx = args.iter().position(|a| a == "wm-feature-42").unwrap();
+            assert!(
+                user_idx + 1 < container_idx,
+                "--user must precede container name for {runtime:?}: {args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_build_container_exec_args_uses_host_uid_gid_across_runtimes() {
+        let expected_user = format!("{}:{}", unsafe { libc::getuid() }, unsafe {
+            libc::getgid()
+        });
+        for runtime in [
+            SandboxRuntime::Docker,
+            SandboxRuntime::Podman,
+            SandboxRuntime::AppleContainer,
+        ] {
+            let args = build_container_exec_args(runtime, "wm-worktree-99", "bash");
+            assert_eq!(args[0], "exec");
+            assert_flag_eq(&args, "--user", &expected_user);
+            assert_eq!(
+                &args[args.len() - 4..],
+                ["wm-worktree-99", "bash", "-c", "bash"]
+            );
+        }
+    }
+
+    #[test]
+    fn test_build_container_exec_args_matches_run_and_deny_target_user() {
+        for runtime in [
+            SandboxRuntime::Docker,
+            SandboxRuntime::Podman,
+            SandboxRuntime::AppleContainer,
+        ] {
+            let config = sandbox_config(runtime, |_| {});
+            let exec_args = build_container_exec_args(runtime, "wm-test-1", "bash");
+            let exec_user = find_flag_value(&exec_args, "--user");
+            assert_eq!(
+                exec_user.len(),
+                1,
+                "expected single --user in {exec_args:?}"
+            );
+            let exec_user = exec_user[0];
+
+            // Allow mode: exec --user must match run --user.
+            let allow_args = test_build_run_args(&config, false);
+            assert_flag_eq(&allow_args, "--user", exec_user);
+
+            // Deny mode: container starts as root (0:0 on Docker/Podman, image default on
+            // Apple Container) for iptables setup and drops to WM_TARGET_UID:WM_TARGET_GID.
+            // exec --user must match the dropped target user, not root.
+            let deny_args = test_build_run_args(&config, true);
+            let target_uid = deny_args
+                .iter()
+                .find_map(|a| a.strip_prefix("WM_TARGET_UID="))
+                .expect("WM_TARGET_UID missing");
+            let target_gid = deny_args
+                .iter()
+                .find_map(|a| a.strip_prefix("WM_TARGET_GID="))
+                .expect("WM_TARGET_GID missing");
+            assert_eq!(
+                exec_user,
+                format!("{target_uid}:{target_gid}"),
+                "exec --user must match deny-mode privilege-drop target for {runtime:?}"
+            );
+        }
     }
 }

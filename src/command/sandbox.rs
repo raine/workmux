@@ -989,15 +989,18 @@ fn run_shell_container(exec: bool, command: Vec<String>, config: &Config) -> Res
             );
         }
 
+        let exec_args =
+            sandbox::build_container_exec_args(*container_runtime, container_name, &shell_cmd);
+
         debug!(
             runtime = runtime_bin,
             container = container_name.as_str(),
-            cmd = shell_cmd,
+            args = ?exec_args,
             "exec into container"
         );
 
         let status = Command::new(runtime_bin)
-            .args(["exec", "-it", container_name, "bash", "-c", &shell_cmd])
+            .args(&exec_args)
             .status()
             .with_context(|| format!("Failed to exec into container {}", container_name))?;
 
