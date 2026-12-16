@@ -11,7 +11,7 @@ use std::time::Duration;
 use tracing::{debug, warn};
 
 use crate::cmd::Cmd;
-use crate::config::SplitDirection;
+use crate::config::{SplitDirection, WindowPlacement};
 
 use super::types::{CreateWindowParams, LivePaneInfo};
 use super::{Multiplexer, util};
@@ -513,21 +513,52 @@ impl ZellijBackend {
         Ok(tabs)
     }
 
-    /// Best-effort: move the focused (new) tab left until it sits right after
-    /// `prev_pos`. Uses plain `move-tab` (focused tab) so it works on all
-    /// supported versions. Failures are logged and ignored.
-    fn move_tab_after(&self, tab_id: u32, prev_pos: u32) {
-        let new_pos = match self.list_tabs() {
-            Ok(tabs) => tabs.iter().find(|t| t.tab_id == tab_id).map(|t| t.position),
+    /// Tab the command was run from: the tab holding `$ZELLIJ_PANE_ID`,
+    /// falling back to the active tab.
+    fn calling_tab_id(&self) -> Option<u32> {
+        let own_pane = std::env::var("ZELLIJ_PANE_ID")
+            .ok()
+            .and_then(|id| id.parse::<u32>().ok());
+        if let Some(pane_id) = own_pane
+            && let Some(tab_id) = self.list_panes().ok().and_then(|panes| {
+                panes
+                    .iter()
+                    .find(|p| p.id == pane_id && !p.is_plugin)
+                    .and_then(|p| p.tab_id)
+            })
+        {
+            return Some(tab_id);
+        }
+        self.list_tabs()
+            .ok()?
+            .into_iter()
+            .find(|t| t.active)
+            .map(|t| t.tab_id)
+    }
+
+    /// Best-effort: move tab `tab_id` left until it sits right after tab
+    /// `anchor_id`. Failures are logged and ignored.
+    fn move_tab_after(&self, tab_id: u32, anchor_id: u32) {
+        let tabs = match self.list_tabs() {
+            Ok(tabs) => tabs,
             Err(e) => {
-                debug!("Zellij tab ordering: list-tabs failed: {e}");
+                warn!("Zellij tab ordering: list-tabs failed: {e:#}");
                 return;
             }
         };
-        let Some(new_pos) = new_pos else { return };
-        for _ in 0..tab_moves_needed(prev_pos, new_pos) {
-            if let Err(e) = self.command().args(&["action", "move-tab", "left"]).run() {
-                debug!("Zellij tab ordering: move-tab failed: {e}");
+        let pos = |id: u32| tabs.iter().find(|t| t.tab_id == id).map(|t| t.position);
+        let (Some(anchor_pos), Some(new_pos)) = (pos(anchor_id), pos(tab_id)) else {
+            debug!("Zellij tab ordering: tab {tab_id} or anchor {anchor_id} not found");
+            return;
+        };
+        let id = tab_id.to_string();
+        for _ in 0..tab_moves_needed(anchor_pos, new_pos) {
+            if let Err(e) = self
+                .command()
+                .args(&["action", "move-tab", "--tab-id", &id, "left"])
+                .run()
+            {
+                warn!("Zellij tab ordering: move-tab failed: {e:#}");
                 return;
             }
         }
@@ -885,6 +916,17 @@ impl Multiplexer for ZellijBackend {
         "zellij"
     }
 
+    /// Only `after_current` is supported; other placements append the tab.
+    fn resolve_window_placement_target(
+        &self,
+        placement: WindowPlacement,
+    ) -> Result<Option<String>> {
+        Ok(match placement {
+            WindowPlacement::AfterCurrent => self.calling_tab_id().map(|id| id.to_string()),
+            WindowPlacement::Rightmost | WindowPlacement::AfterIndex(_) => None,
+        })
+    }
+
     fn supports_preview(&self) -> bool {
         false // Preview requires expensive process spawning
     }
@@ -1008,15 +1050,8 @@ impl Multiplexer for ZellijBackend {
             .to_str()
             .ok_or_else(|| anyhow!("Path contains non-UTF8 characters"))?;
 
-        if params.after_window.is_some() {
-            debug!("Zellij ignores after_window; inserting after the focused tab");
-        }
-
-        // Read the focused tab BEFORE new-tab (which auto-focuses the new tab)
-        let prev_pos = self
-            .list_tabs()
-            .ok()
-            .and_then(|tabs| tabs.iter().find(|t| t.active).map(|t| t.position));
+        // after_window is a zellij tab id (see resolve_window_placement_target)
+        let anchor_id = params.after_window.and_then(|w| w.parse::<u32>().ok());
 
         // new-tab returns tab_id on stdout and auto-focuses the new tab
         let tab_id_str = self
@@ -1032,8 +1067,8 @@ impl Multiplexer for ZellijBackend {
 
         self.go_to_tab_by_id(tab_id)?;
 
-        if let Some(prev_pos) = prev_pos {
-            self.move_tab_after(tab_id, prev_pos);
+        if let Some(anchor_id) = anchor_id {
+            self.move_tab_after(tab_id, anchor_id);
         }
 
         // Find the initial pane in the new tab by tab_id

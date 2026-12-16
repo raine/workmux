@@ -24,7 +24,7 @@ editUrl: https://github.com/raine/workmux/edit/main/CHANGELOG.md
 
 ## Unreleased
 
-- Zellij: Insert new tabs right after the focused tab instead of at the end of the tab bar.
+- Zellij: Insert new tabs right after the tab you ran the command from, like tmux, instead of at the end of the tab bar. `window_placement: rightmost` and `after:N` still append.
 
 ## v0.1.288 (2026-12-14)
 
