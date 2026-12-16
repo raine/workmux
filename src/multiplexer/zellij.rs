@@ -1629,6 +1629,18 @@ impl Multiplexer for ZellijBackend {
 mod tests {
     use super::*;
 
+    #[test]
+    fn placement_other_than_after_current_appends() {
+        // Pure: these arms must not query zellij.
+        let backend = ZellijBackend::for_session("unused");
+        for placement in [WindowPlacement::Rightmost, WindowPlacement::AfterIndex(3)] {
+            assert_eq!(
+                backend.resolve_window_placement_target(placement).unwrap(),
+                None
+            );
+        }
+    }
+
     fn test_pane(id: u32, is_plugin: bool, tab_id: Option<u32>) -> PaneInfo {
         PaneInfo {
             id,
