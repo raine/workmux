@@ -4186,7 +4186,9 @@ pub fn resolve_executable_path(executable: &str) -> Option<String> {
             return Some(current_dir.join(exec_path).to_string_lossy().into_owned());
         }
     } else {
-        if let Some(tmux_path) = tmux_global_path() {
+        // Unit tests resolve through the process PATH only: querying tmux spawns a
+        // process per lookup and would make results depend on the host's server.
+        if let Some(tmux_path) = (!cfg!(test)).then(tmux_global_path).flatten() {
             let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             if let Ok(found) = which_in(executable, Some(tmux_path.as_str()), &cwd) {
                 return Some(found.to_string_lossy().into_owned());

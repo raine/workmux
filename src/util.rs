@@ -29,6 +29,9 @@ pub(crate) fn write_atomic_durable(path: &Path, content: &[u8]) -> Result<()> {
 }
 
 fn write_atomic_with_durability(path: &Path, content: &[u8], durable: bool) -> Result<()> {
+    // Unit tests cannot observe a crash, and a full device flush is the dominant
+    // cost of the store tests on macOS.
+    let durable = durable && !cfg!(test);
     cleanup_stale_atomic_temps(path)?;
 
     let parent = path

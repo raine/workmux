@@ -116,3 +116,8 @@ pkg-url = "{ repo }/releases/download/v{ version }/{ name }-darwin-arm64.{ archi
 # remote command; unoptimized SHA-256 takes seconds for that.
 [profile.dev.package.sha2]
 opt-level = 3
+
+# Unoptimized deflate makes the transfer-limit tests compress hundreds of MB
+# of zeros in seconds.
+[profile.dev.package.miniz_oxide]
+opt-level = 3

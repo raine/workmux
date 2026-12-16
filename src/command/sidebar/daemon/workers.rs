@@ -502,8 +502,9 @@ fn expire_git_roots(
     roots_by_agent: &mut HashMap<PathBuf, Option<PathBuf>>,
     last_revalidation: &mut Instant,
     now: Instant,
+    interval: Duration,
 ) -> bool {
-    if now.saturating_duration_since(*last_revalidation) < GIT_ROOT_REVALIDATION_INTERVAL {
+    if now.saturating_duration_since(*last_revalidation) < interval {
         return false;
     }
     *last_revalidation = now;
@@ -939,6 +940,15 @@ pub(super) fn spawn_git_worker(
     dirty_flag: Arc<AtomicBool>,
     wake_tx: std::sync::mpsc::SyncSender<()>,
 ) -> (GitCache, std::sync::mpsc::Sender<Vec<GitWorkerPath>>) {
+    spawn_git_worker_with_revalidation(term, dirty_flag, wake_tx, GIT_ROOT_REVALIDATION_INTERVAL)
+}
+
+fn spawn_git_worker_with_revalidation(
+    term: Arc<AtomicBool>,
+    dirty_flag: Arc<AtomicBool>,
+    wake_tx: std::sync::mpsc::SyncSender<()>,
+    root_revalidation_interval: Duration,
+) -> (GitCache, std::sync::mpsc::Sender<Vec<GitWorkerPath>>) {
     let cache: GitCache = Arc::new(Mutex::new(HashMap::new()));
     let cache_clone = cache.clone();
     let (tx, rx) = std::sync::mpsc::channel::<Vec<GitWorkerPath>>();
@@ -1068,6 +1078,7 @@ pub(super) fn spawn_git_worker(
                 &mut roots_by_agent,
                 &mut last_root_revalidation,
                 Instant::now(),
+                root_revalidation_interval,
             );
 
             let mut latest_entries = None;
@@ -2257,12 +2268,14 @@ mod tests {
                 &mut roots,
                 &mut last_revalidation,
                 start + GIT_ROOT_REVALIDATION_INTERVAL - Duration::from_millis(1),
+                GIT_ROOT_REVALIDATION_INTERVAL,
             ));
             assert_eq!(resolve_git_worktrees_cached(&entries, &mut roots), initial);
             assert!(expire_git_roots(
                 &mut roots,
                 &mut last_revalidation,
                 start + GIT_ROOT_REVALIDATION_INTERVAL,
+                GIT_ROOT_REVALIDATION_INTERVAL,
             ));
             let resolved = resolve_git_worktrees_cached(&entries, &mut roots);
             assert!(resolved.contains_key(&child));
@@ -2323,6 +2336,7 @@ mod tests {
                 &mut roots,
                 &mut last_revalidation,
                 start + GIT_ROOT_REVALIDATION_INTERVAL * 2,
+                GIT_ROOT_REVALIDATION_INTERVAL,
             ));
             let merged = resolve_git_worktrees_cached(&entries, &mut roots);
             assert_eq!(merged, initial);
@@ -2431,7 +2445,9 @@ mod tests {
         let _stop = StopWorker(term.clone());
         let dirty = Arc::new(AtomicBool::new(false));
         let (wake_tx, wake_rx) = mpsc::sync_channel(1);
-        let (cache, paths_tx) = spawn_git_worker(term, dirty.clone(), wake_tx);
+        let revalidation_interval = Duration::from_millis(500);
+        let (cache, paths_tx) =
+            spawn_git_worker_with_revalidation(term, dirty.clone(), wake_tx, revalidation_interval);
         paths_tx
             .send(vec![GitWorkerPath {
                 path: child.clone(),
@@ -2465,10 +2481,7 @@ mod tests {
         init_repo(&child);
         run_git(&child, &["symbolic-ref", "HEAD", "refs/heads/child"]);
         // The worker must rediscover this root without another path-channel message.
-        wait_for_branch(
-            "child",
-            GIT_ROOT_REVALIDATION_INTERVAL + Duration::from_secs(5),
-        );
+        wait_for_branch("child", revalidation_interval + Duration::from_secs(5));
     }
 
     #[test]
@@ -2489,6 +2502,7 @@ mod tests {
             &mut roots,
             &mut last_revalidation,
             start + GIT_ROOT_REVALIDATION_INTERVAL,
+            GIT_ROOT_REVALIDATION_INTERVAL,
         ));
         let resolved = resolve_git_worktrees_cached(&entries, &mut roots);
         assert!(resolved.contains_key(&path));
@@ -2496,6 +2510,7 @@ mod tests {
             &mut roots,
             &mut last_revalidation,
             start + GIT_ROOT_REVALIDATION_INTERVAL + Duration::from_secs(1),
+            GIT_ROOT_REVALIDATION_INTERVAL,
         ));
         assert_eq!(resolve_git_worktrees_cached(&entries, &mut roots), resolved);
     }
