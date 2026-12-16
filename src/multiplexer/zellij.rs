@@ -882,7 +882,7 @@ impl Multiplexer for ZellijBackend {
         }
         // Try a simple command to check if zellij is accessible
         self.command()
-            .args(&["action", "dump-screen", "/dev/null"])
+            .args(&["action", "list-panes", "--json"])
             .run_as_check()
     }
 
@@ -1249,40 +1249,40 @@ impl Multiplexer for ZellijBackend {
         Ok(())
     }
 
-    fn capture_pane(&self, _pane_id: &str, _lines: u16) -> Option<String> {
-        // Zellij limitation: dump-screen always captures the focused pane,
-        // not the pane specified by pane_id. When the dashboard is focused,
-        // it captures itself, creating a recursive loop. We detect this and
-        // return None to prevent the recursion.
+    fn capture_pane(&self, pane_id: &str, lines: u16) -> Option<String> {
+        // Validate the id so a malformed one can't fall back to the focused pane.
+        let id = parse_pane_id(pane_id)?;
 
-        // Use PID + thread ID + timestamp for thread-safe temp file naming
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let thread_id = std::thread::current().id();
-        let temp_path = std::env::temp_dir().join(format!(
-            "zellij_capture_{}_{:?}_{}",
-            std::process::id(),
-            thread_id,
-            timestamp
-        ));
-        let temp_str = temp_path.to_string_lossy();
+        let dump = |full: bool| {
+            let args = ["action", "dump-screen", "--pane-id", pane_id, "--full"];
+            let args = if full { &args[..] } else { &args[..4] };
+            self.command()
+                .args(args)
+                .run()
+                .ok()
+                .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        };
 
-        if self
-            .command()
-            .args(&["action", "dump-screen", &temp_str])
-            .run()
-            .is_ok()
+        // The sidebar polls this for every working agent, so dump only the
+        // visible screen unless it is shorter than requested.
+        let screen = dump(false)?;
+        let content = if screen.lines().count() < usize::from(lines) {
+            dump(true)?
+        } else {
+            screen
+        };
+
+        // dump-screen exits 0 with blank output for a pane that no longer exists.
+        if content.trim().is_empty()
+            && !self
+                .list_panes()
+                .ok()?
+                .iter()
+                .any(|pane| pane.id == id && !pane.is_plugin)
         {
-            if let Ok(content) = std::fs::read_to_string(&temp_path) {
-                let _ = std::fs::remove_file(&temp_path);
-                return Some(content);
-            }
-            let _ = std::fs::remove_file(&temp_path);
+            return None;
         }
-
-        None
+        Some(content)
     }
 
     // === Text I/O ===
