@@ -141,6 +141,12 @@ fn tab_moves_needed(prev_pos: u32, new_pos: u32) -> u32 {
     new_pos.saturating_sub(prev_pos + 1)
 }
 
+/// `$ZELLIJ_PANE_ID` only identifies a pane in `$ZELLIJ_SESSION_NAME`; trust it
+/// only when the backend targets that session (or no explicit session).
+fn env_pane_belongs_to(backend_session: Option<&str>, env_session: Option<&str>) -> bool {
+    backend_session.is_none_or(|s| env_session == Some(s))
+}
+
 /// Parse a numeric pane ID from a "terminal_X" string.
 fn parse_pane_id(pane_id: &str) -> Option<u32> {
     pane_id
@@ -516,8 +522,10 @@ impl ZellijBackend {
     /// Tab the command was run from: the tab holding `$ZELLIJ_PANE_ID`,
     /// falling back to the active tab.
     fn calling_tab_id(&self) -> Option<u32> {
+        let env_session = std::env::var("ZELLIJ_SESSION_NAME").ok();
         let own_pane = std::env::var("ZELLIJ_PANE_ID")
             .ok()
+            .filter(|_| env_pane_belongs_to(self.session_name.as_deref(), env_session.as_deref()))
             .and_then(|id| id.parse::<u32>().ok());
         if let Some(pane_id) = own_pane
             && let Some(tab_id) = self.list_panes().ok().and_then(|panes| {
@@ -538,6 +546,9 @@ impl ZellijBackend {
 
     /// Best-effort: move tab `tab_id` left until it sits right after tab
     /// `anchor_id`. Failures are logged and ignored.
+    ///
+    /// Zellij has no positional `new-tab`, so inserting after an early tab
+    /// costs N `zellij action move-tab` calls. Accepted: N is small in practice.
     fn move_tab_after(&self, tab_id: u32, anchor_id: u32) {
         let tabs = match self.list_tabs() {
             Ok(tabs) => tabs,
@@ -2104,6 +2115,15 @@ mod tests {
         assert!(!panes[0].is_plugin);
         assert_eq!(panes[1].id, 2);
         assert!(panes[1].is_plugin);
+    }
+
+    #[test]
+    fn env_pane_belongs_to_cases() {
+        assert!(env_pane_belongs_to(Some("a"), Some("a")));
+        assert!(!env_pane_belongs_to(Some("a"), Some("b")));
+        assert!(!env_pane_belongs_to(Some("a"), None));
+        assert!(env_pane_belongs_to(None, None));
+        assert!(env_pane_belongs_to(None, Some("a")));
     }
 
     #[test]
