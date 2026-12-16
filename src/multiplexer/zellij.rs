@@ -1688,10 +1688,10 @@ impl Multiplexer for ZellijBackend {
             Some((_, focused)) if tab_targeted => Some(focused) != target_numeric,
             _ => true,
         };
-        if background.is_none() || !tab_targeted {
-            if let Some(tab_id) = target_tab_id {
-                self.go_to_tab_by_id(tab_id)?;
-            }
+        if (background.is_none() || !tab_targeted)
+            && let Some(tab_id) = target_tab_id
+        {
+            self.go_to_tab_by_id(tab_id)?;
         }
 
         if needs_focus && let Err(err) = self.focus_pane_by_id(target_pane_id) {
@@ -1722,6 +1722,7 @@ impl Multiplexer for ZellijBackend {
         self.restore_active_tab(previous_tab);
         result
     }
+
     // === State Reconciliation ===
 
     fn get_live_pane_info(&self, pane_id: &str) -> Result<Option<LivePaneInfo>> {
