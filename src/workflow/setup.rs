@@ -198,6 +198,17 @@ pub fn setup_environment(
         MuxMode::Session => crate::multiplexer::util::prefixed(prefix, target_session_name),
     };
 
+    // Some backends (Zellij) steal focus when creating a window and need it for
+    // pane setup. In background mode, remember the current window to restore it.
+    let original_window = if !options.focus_window
+        && options.mode == MuxMode::Window
+        && mux.requires_focus_for_input()
+    {
+        mux.current_window_name().ok().flatten()
+    } else {
+        None
+    };
+
     // Track the focus and zoom pane across all windows
     let mut focus_pane_id: Option<String> = None;
     let mut zoom_pane_id: Option<String> = None;
@@ -360,6 +371,12 @@ pub fn setup_environment(
     // Zoom the pane after focus is applied
     if let Some(ref zoom_id) = zoom_pane_id {
         mux.zoom_pane(zoom_id)?;
+    }
+
+    if let Some(name) = original_window
+        && let Err(e) = mux.select_window("", &name)
+    {
+        debug!(error = %e, window = %name, "setup_environment:failed to restore focus");
     }
 
     Ok(CreateResult {
