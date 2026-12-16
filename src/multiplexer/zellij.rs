@@ -2,7 +2,6 @@
 //!
 //! Limitations:
 //! - No percentage-based pane size control (can resize with +/- but not set exact %)
-//! - No window insertion order (tabs always append)
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::de::DeserializeOwned;
@@ -85,11 +84,9 @@ impl From<&PaneInfo> for ZellijSidebarPane {
 /// Info about a tab from `zellij action list-tabs --json`
 #[derive(Debug, serde::Deserialize)]
 struct TabInfo {
-    tab_id: u32, // Stable tab ID (available in zellij 0.44.0+)
-    #[allow(dead_code)]
+    tab_id: u32,   // Stable tab ID (available in zellij 0.44.0+)
     position: u32, // Tab position (can change when tabs are reordered)
     name: String,
-    #[allow(dead_code)]
     active: bool,
 }
 
@@ -136,6 +133,12 @@ impl TabInfo {
     fn tab_id(&self) -> u32 {
         self.tab_id
     }
+}
+
+/// Number of `move-tab left` steps needed to put a tab at `new_pos` directly
+/// after the tab at `prev_pos`.
+fn tab_moves_needed(prev_pos: u32, new_pos: u32) -> u32 {
+    new_pos.saturating_sub(prev_pos + 1)
 }
 
 /// Parse a numeric pane ID from a "terminal_X" string.
@@ -508,6 +511,26 @@ impl ZellijBackend {
             tab.name = canonical_tab_name(&tab.name).to_string();
         }
         Ok(tabs)
+    }
+
+    /// Best-effort: move the focused (new) tab left until it sits right after
+    /// `prev_pos`. Uses plain `move-tab` (focused tab) so it works on all
+    /// supported versions. Failures are logged and ignored.
+    fn move_tab_after(&self, tab_id: u32, prev_pos: u32) {
+        let new_pos = match self.list_tabs() {
+            Ok(tabs) => tabs.iter().find(|t| t.tab_id == tab_id).map(|t| t.position),
+            Err(e) => {
+                debug!("Zellij tab ordering: list-tabs failed: {e}");
+                return;
+            }
+        };
+        let Some(new_pos) = new_pos else { return };
+        for _ in 0..tab_moves_needed(prev_pos, new_pos) {
+            if let Err(e) = self.command().args(&["action", "move-tab", "left"]).run() {
+                debug!("Zellij tab ordering: move-tab failed: {e}");
+                return;
+            }
+        }
     }
 
     /// Get focused pane ID from list-panes output
@@ -986,8 +1009,14 @@ impl Multiplexer for ZellijBackend {
             .ok_or_else(|| anyhow!("Path contains non-UTF8 characters"))?;
 
         if params.after_window.is_some() {
-            debug!("Zellij does not support window insertion order - ignoring after_window");
+            debug!("Zellij ignores after_window; inserting after the focused tab");
         }
+
+        // Read the focused tab BEFORE new-tab (which auto-focuses the new tab)
+        let prev_pos = self
+            .list_tabs()
+            .ok()
+            .and_then(|tabs| tabs.iter().find(|t| t.active).map(|t| t.position));
 
         // new-tab returns tab_id on stdout and auto-focuses the new tab
         let tab_id_str = self
@@ -1002,6 +1031,10 @@ impl Multiplexer for ZellijBackend {
             .with_context(|| format!("Invalid tab ID from new-tab: '{}'", tab_id_str.trim()))?;
 
         self.go_to_tab_by_id(tab_id)?;
+
+        if let Some(prev_pos) = prev_pos {
+            self.move_tab_after(tab_id, prev_pos);
+        }
 
         // Find the initial pane in the new tab by tab_id
         let panes = self.list_panes()?;
@@ -2024,6 +2057,14 @@ mod tests {
         assert!(!panes[0].is_plugin);
         assert_eq!(panes[1].id, 2);
         assert!(panes[1].is_plugin);
+    }
+
+    #[test]
+    fn tab_moves_needed_cases() {
+        assert_eq!(tab_moves_needed(0, 3), 2);
+        assert_eq!(tab_moves_needed(2, 3), 0);
+        assert_eq!(tab_moves_needed(3, 1), 0);
+        assert_eq!(tab_moves_needed(0, 0), 0);
     }
 
     // === TabInfo deserialization ===

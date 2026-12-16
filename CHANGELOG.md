@@ -22,6 +22,10 @@ editUrl: https://github.com/raine/workmux/edit/main/CHANGELOG.md
 <!-- skipped: v0.1.25 -->
 <!-- skipped: v0.1.8 -->
 
+## Unreleased
+
+- Zellij: Insert new tabs right after the focused tab instead of at the end of the tab bar.
+
 ## v0.1.288 (2026-12-14)
 
 - Harden prompt handling when launching agents.
