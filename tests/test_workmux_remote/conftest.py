@@ -139,10 +139,38 @@ class Node:
         ]
 
 
+@pytest.fixture(scope="session")
+def pinned_node_binary(workmux_exe_path: Path) -> Path:
+    """One content-named copy of the workmux binary shared by every node.
+
+    macOS assesses each newly written executable the first time it runs, about
+    a second for this binary, and a hard link is not assessed again. Nodes link
+    this copy into their pin path instead of letting `remote setup` upload a
+    fresh one. The copy persists across runs, keyed by content, so only a
+    changed binary pays the assessment.
+    """
+    directory = workmux_exe_path.parent / "test-node-binaries"
+    directory.mkdir(exist_ok=True)
+    pinned = directory / dev_pin(workmux_exe_path)
+    if not pinned.exists():
+        # Publish atomically so concurrent xdist workers never exec a partial file.
+        partial = directory / f"{pinned.name}.{os.getpid()}.partial"
+        shutil.copy2(workmux_exe_path, partial)
+        partial.replace(pinned)
+        for stale in directory.glob("workmux-dev-*"):
+            if stale != pinned:
+                stale.unlink(missing_ok=True)
+    return pinned
+
+
 @pytest.fixture
-def node(mux_server: TmuxEnvironment, workmux_exe_path: Path) -> Iterator[Node]:
+def node(
+    mux_server: TmuxEnvironment, workmux_exe_path: Path, pinned_node_binary: Path
+) -> Iterator[Node]:
     # A short root keeps the node's tmux socket under the root.
     root = Path(tempfile.mkdtemp(prefix="wmn-", dir="/tmp")).resolve()
+    (root / "bin").mkdir()
+    os.link(pinned_node_binary, root / "bin" / pinned_node_binary.name)
     config = {
         "nerdfont": False,
         "remotes": {
