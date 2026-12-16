@@ -990,18 +990,32 @@ impl Multiplexer for ZellijBackend {
         }
 
         // new-tab returns tab_id on stdout and auto-focuses the new tab
-        let tab_id_str = self
-            .command()
-            .args(&["action", "new-tab", "--name", &full_name, "--cwd", cwd_str])
-            .run_and_capture_stdout()
-            .with_context(|| format!("Failed to create zellij tab '{}'", full_name))?;
+        let new_tab = |no_focus: bool| {
+            let mut args = vec!["action", "new-tab", "--name", &full_name, "--cwd", cwd_str];
+            if no_focus {
+                args.push("--no-focus");
+            }
+            self.command().args(&args).run_and_capture_stdout()
+        };
+        let mut focused = true;
+        let tab_id_str = if params.focus {
+            new_tab(false)
+        } else {
+            // --no-focus needs a newer zellij; fall back to focus + restore by caller
+            new_tab(true)
+                .inspect(|_| focused = false)
+                .or_else(|_| new_tab(false))
+        }
+        .with_context(|| format!("Failed to create zellij tab '{}'", full_name))?;
 
         let tab_id: u32 = tab_id_str
             .trim()
             .parse()
             .with_context(|| format!("Invalid tab ID from new-tab: '{}'", tab_id_str.trim()))?;
 
-        self.go_to_tab_by_id(tab_id)?;
+        if focused {
+            self.go_to_tab_by_id(tab_id)?;
+        }
 
         // Find the initial pane in the new tab by tab_id
         let panes = self.list_panes()?;
