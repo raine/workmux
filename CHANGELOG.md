@@ -22,6 +22,10 @@ editUrl: https://github.com/raine/workmux/edit/main/CHANGELOG.md
 <!-- skipped: v0.1.25 -->
 <!-- skipped: v0.1.8 -->
 
+## Unreleased
+
+- Zellij: `workmux add -b` and `workmux open -b` now open the new tab in the background without switching to it.
+
 ## v0.1.289 (2026-12-18)
 
 - Add personal per-project configuration outside the repository. Use `projects` in your global config to share settings across all linked worktrees. See [personal project settings](https://workmux.dev/guide/configuration#personal-project-settings). ([#390](https://github.com/raine/workmux/issues/390))

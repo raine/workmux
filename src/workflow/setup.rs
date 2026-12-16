@@ -229,6 +229,7 @@ pub fn setup_environment(
                     name: target_window_name,
                     cwd: effective_working_dir,
                     after_window: insertion_target,
+                    focus: options.focus_window,
                 })
                 .context("Failed to create window")?
             };
