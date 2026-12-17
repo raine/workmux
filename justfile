@@ -16,6 +16,17 @@ check:
         *) echo "RROUTE must be 0, 1, or auto" >&2; exit 2 ;;
     esac
     if [[ -z ${RROUTE_SIDE-} && ${RROUTE-} != 0 ]]; then
+        has_alias() {
+            local host
+            host=$(ssh -G "$1" 2>/dev/null | awk '$1 == "hostname" { print $2 }') || return 1
+            [[ -n $host && $host != "$1" ]]
+        }
+        if [[ ! ${RROUTE_HOST+x} ]] && has_alias cachy-remote; then
+            export RROUTE_HOST=cachy-remote
+        fi
+        if [[ -n ${RROUTE_HOST-} && ! ${RROUTE_WAKE_RELAY+x} ]] && has_alias wake-relay; then
+            export RROUTE_WAKE_RELAY=wake-relay
+        fi
         if [[ ${RROUTE-} == 1 ]] || { [[ -n ${RROUTE_HOST-} ]] && command -v rroute >/dev/null; }; then
             exec rroute run check
         fi
