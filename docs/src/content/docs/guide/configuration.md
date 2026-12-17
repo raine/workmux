@@ -78,7 +78,7 @@ Most options have sensible defaults. You only need to configure what you want to
 | `worktree_dir`     | Directory for worktrees (absolute or relative). Supports `~` and `{project}`.          | `<project>__worktrees/`     |
 | `nerdfont`         | Enable nerdfont icons (prompted on first run)                                          | Prompted                    |
 | `window_prefix`    | Override tmux window/session prefix. Supports `{project}`.                             | Icon or `wm-`               |
-| `window_placement` | New tmux window placement. See [window placement](#window-placement).                  | `after_current`             |
+| `window_placement` | New window/tab placement. See [window placement](#window-placement).                   | `after_current`             |
 | `agent`            | Default agent for `<agent>` placeholder                                                | `claude`                    |
 | `agents`           | Named agent commands (global-only). See [named agents](/guide/agents/#named-agents).   | `{}`                        |
 | `prompt_file_only` | Write prompt files without injecting into agent commands                               | `false`                     |
@@ -105,6 +105,8 @@ branch.
 | `after_current` | Right after the window you ran the command from (default)            |
 | `rightmost`     | After the last window in the current session                         |
 | `after:N`       | Right after window index `N` in the current session (e.g. `after:4`) |
+
+On Zellij only `after_current` is honored: the new tab goes right after the tab you ran the command from. `rightmost` and `after:N` append it at the end of the tab bar.
 
 `after:N` keeps a block of fixed windows at the start of the session and puts workmux windows right after it:
 

@@ -2,7 +2,6 @@
 //!
 //! Limitations:
 //! - No percentage-based pane size control (can resize with +/- but not set exact %)
-//! - No window insertion order (tabs always append)
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::de::DeserializeOwned;
@@ -12,7 +11,7 @@ use std::time::Duration;
 use tracing::{debug, warn};
 
 use crate::cmd::Cmd;
-use crate::config::SplitDirection;
+use crate::config::{SplitDirection, WindowPlacement};
 
 use super::types::{CreateWindowParams, LivePaneInfo};
 use super::{Multiplexer, util};
@@ -85,11 +84,9 @@ impl From<&PaneInfo> for ZellijSidebarPane {
 /// Info about a tab from `zellij action list-tabs --json`
 #[derive(Debug, serde::Deserialize)]
 struct TabInfo {
-    tab_id: u32, // Stable tab ID (available in zellij 0.44.0+)
-    #[allow(dead_code)]
+    tab_id: u32,   // Stable tab ID (available in zellij 0.44.0+)
     position: u32, // Tab position (can change when tabs are reordered)
     name: String,
-    #[allow(dead_code)]
     active: bool,
 }
 
@@ -136,6 +133,18 @@ impl TabInfo {
     fn tab_id(&self) -> u32 {
         self.tab_id
     }
+}
+
+/// Number of `move-tab left` steps needed to put a tab at `new_pos` directly
+/// after the tab at `prev_pos`.
+fn tab_moves_needed(prev_pos: u32, new_pos: u32) -> u32 {
+    new_pos.saturating_sub(prev_pos + 1)
+}
+
+/// `$ZELLIJ_PANE_ID` only identifies a pane in `$ZELLIJ_SESSION_NAME`; trust it
+/// only when the backend targets that session (or no explicit session).
+fn env_pane_belongs_to(backend_session: Option<&str>, env_session: Option<&str>) -> bool {
+    backend_session.is_none_or(|s| env_session == Some(s))
 }
 
 /// Parse a numeric pane ID from a "terminal_X" string.
@@ -510,6 +519,62 @@ impl ZellijBackend {
         Ok(tabs)
     }
 
+    /// Tab the command was run from: the tab holding `$ZELLIJ_PANE_ID`,
+    /// falling back to the active tab.
+    fn calling_tab_id(&self) -> Option<u32> {
+        let env_session = std::env::var("ZELLIJ_SESSION_NAME").ok();
+        let own_pane = std::env::var("ZELLIJ_PANE_ID")
+            .ok()
+            .filter(|_| env_pane_belongs_to(self.session_name.as_deref(), env_session.as_deref()))
+            .and_then(|id| id.parse::<u32>().ok());
+        if let Some(pane_id) = own_pane
+            && let Some(tab_id) = self.list_panes().ok().and_then(|panes| {
+                panes
+                    .iter()
+                    .find(|p| p.id == pane_id && !p.is_plugin)
+                    .and_then(|p| p.tab_id)
+            })
+        {
+            return Some(tab_id);
+        }
+        self.list_tabs()
+            .ok()?
+            .into_iter()
+            .find(|t| t.active)
+            .map(|t| t.tab_id)
+    }
+
+    /// Best-effort: move tab `tab_id` left until it sits right after tab
+    /// `anchor_id`. Failures are logged and ignored.
+    ///
+    /// Zellij has no positional `new-tab`, so inserting after an early tab
+    /// costs N `zellij action move-tab` calls. Accepted: N is small in practice.
+    fn move_tab_after(&self, tab_id: u32, anchor_id: u32) {
+        let tabs = match self.list_tabs() {
+            Ok(tabs) => tabs,
+            Err(e) => {
+                warn!("Zellij tab ordering: list-tabs failed: {e:#}");
+                return;
+            }
+        };
+        let pos = |id: u32| tabs.iter().find(|t| t.tab_id == id).map(|t| t.position);
+        let (Some(anchor_pos), Some(new_pos)) = (pos(anchor_id), pos(tab_id)) else {
+            debug!("Zellij tab ordering: tab {tab_id} or anchor {anchor_id} not found");
+            return;
+        };
+        let id = tab_id.to_string();
+        for _ in 0..tab_moves_needed(anchor_pos, new_pos) {
+            if let Err(e) = self
+                .command()
+                .args(&["action", "move-tab", "--tab-id", &id, "left"])
+                .run()
+            {
+                warn!("Zellij tab ordering: move-tab failed: {e:#}");
+                return;
+            }
+        }
+    }
+
     /// Get focused pane ID from list-panes output
     ///
     /// Returns the focused pane in the currently active tab.
@@ -862,6 +927,17 @@ impl Multiplexer for ZellijBackend {
         "zellij"
     }
 
+    /// Only `after_current` is supported; other placements append the tab.
+    fn resolve_window_placement_target(
+        &self,
+        placement: WindowPlacement,
+    ) -> Result<Option<String>> {
+        Ok(match placement {
+            WindowPlacement::AfterCurrent => self.calling_tab_id().map(|id| id.to_string()),
+            WindowPlacement::Rightmost | WindowPlacement::AfterIndex(_) => None,
+        })
+    }
+
     fn supports_preview(&self) -> bool {
         false // Preview requires expensive process spawning
     }
@@ -985,9 +1061,8 @@ impl Multiplexer for ZellijBackend {
             .to_str()
             .ok_or_else(|| anyhow!("Path contains non-UTF8 characters"))?;
 
-        if params.after_window.is_some() {
-            debug!("Zellij does not support window insertion order - ignoring after_window");
-        }
+        // after_window is a zellij tab id (see resolve_window_placement_target)
+        let anchor_id = params.after_window.and_then(|w| w.parse::<u32>().ok());
 
         // new-tab returns tab_id on stdout and auto-focuses the new tab
         let tab_id_str = self
@@ -1002,6 +1077,10 @@ impl Multiplexer for ZellijBackend {
             .with_context(|| format!("Invalid tab ID from new-tab: '{}'", tab_id_str.trim()))?;
 
         self.go_to_tab_by_id(tab_id)?;
+
+        if let Some(anchor_id) = anchor_id {
+            self.move_tab_after(tab_id, anchor_id);
+        }
 
         // Find the initial pane in the new tab by tab_id
         let panes = self.list_panes()?;
@@ -1561,6 +1640,18 @@ impl Multiplexer for ZellijBackend {
 mod tests {
     use super::*;
 
+    #[test]
+    fn placement_other_than_after_current_appends() {
+        // Pure: these arms must not query zellij.
+        let backend = ZellijBackend::for_session("unused");
+        for placement in [WindowPlacement::Rightmost, WindowPlacement::AfterIndex(3)] {
+            assert_eq!(
+                backend.resolve_window_placement_target(placement).unwrap(),
+                None
+            );
+        }
+    }
+
     fn test_pane(id: u32, is_plugin: bool, tab_id: Option<u32>) -> PaneInfo {
         PaneInfo {
             id,
@@ -2024,6 +2115,23 @@ mod tests {
         assert!(!panes[0].is_plugin);
         assert_eq!(panes[1].id, 2);
         assert!(panes[1].is_plugin);
+    }
+
+    #[test]
+    fn env_pane_belongs_to_cases() {
+        assert!(env_pane_belongs_to(Some("a"), Some("a")));
+        assert!(!env_pane_belongs_to(Some("a"), Some("b")));
+        assert!(!env_pane_belongs_to(Some("a"), None));
+        assert!(env_pane_belongs_to(None, None));
+        assert!(env_pane_belongs_to(None, Some("a")));
+    }
+
+    #[test]
+    fn tab_moves_needed_cases() {
+        assert_eq!(tab_moves_needed(0, 3), 2);
+        assert_eq!(tab_moves_needed(2, 3), 0);
+        assert_eq!(tab_moves_needed(3, 1), 0);
+        assert_eq!(tab_moves_needed(0, 0), 0);
     }
 
     // === TabInfo deserialization ===
