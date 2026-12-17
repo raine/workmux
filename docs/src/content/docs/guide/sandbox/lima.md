@@ -69,7 +69,7 @@ sandbox:
 | `lima.memory`                                | `4GiB`             | Memory for Lima VMs                                                                                                         |
 | `lima.disk`                                  | `100GiB`           | Disk size for Lima VMs                                                                                                      |
 | `lima.provision`                             | -                  | Custom user-mode shell script run once at VM creation after built-in steps                                                  |
-| `toolchain`                                  | `auto`             | Toolchain mode: `auto` (detect devbox.json/flake.nix), `off`, `devbox`, or `flake`                                          |
+| `toolchain`                                  | `auto`             | Toolchain mode: `auto` (detect devbox.json/devenv.nix/flake.nix), `off`, `devbox`, `devenv`, or `flake`                     |
 | `host_commands`                              | `[]`               | Commands to proxy from guest to host via RPC (see [shared features](/guide/sandbox/features/#host-command-proxying))        |
 | `env_passthrough`                            | `["GITHUB_TOKEN"]` | Environment variables to pass through to the VM. **Global config only.**                                                    |
 | `env`                                        | `{}`               | Environment variables to set with explicit values (unlike `env_passthrough` which reads from host). **Global config only.** |
@@ -131,7 +131,7 @@ When a VM is first created, workmux runs two built-in provisioning steps:
 
 - Installs the configured agent CLI (based on the `agent` setting)
 - Installs [workmux](https://github.com/raine/workmux)
-- Installs [Nix](https://nixos.org/) and [Devbox](https://www.jetify.com/devbox) (only when the project has `devbox.json` or `flake.nix`, or `toolchain` is explicitly set to `devbox` or `flake`)
+- Installs [Nix](https://nixos.org/) and [Devbox](https://www.jetify.com/devbox) or [devenv](https://devenv.sh/) (only when the project has `devbox.json`, `devenv.nix` or `flake.nix`, or `toolchain` is explicitly set to `devbox`, `devenv` or `flake`). devenv is installed instead of Devbox when the project uses devenv.
 
 The agent CLI installed depends on your `agent` configuration:
 
@@ -203,7 +203,7 @@ When `image` is set, it replaces the default Debian 13 genericcloud image. The v
 When `skip_default_provision` is true, the built-in provisioning steps are skipped:
 
 - System provision (apt-get install of curl, ca-certificates, git)
-- User provision (agent CLI, workmux, Nix/Devbox)
+- User provision (agent CLI, workmux, Nix/Devbox/devenv)
 
 Custom `provision` scripts still run even when `skip_default_provision` is true, so you can layer additional setup on top of a pre-built image.
 
@@ -246,16 +246,17 @@ Custom `provision` scripts still run even when `skip_default_provision` is true,
 
 New VMs will now boot from the snapshot with everything pre-installed.
 
-## Nix and Devbox toolchain
+## Nix, Devbox and devenv toolchain
 
-The Lima backend has built-in support for [Nix](https://nixos.org/) and [Devbox](https://www.jetify.com/devbox) to provide declarative, cached toolchain management inside VMs. For the container backend, use a [custom Dockerfile](/guide/sandbox/container/#custom-images) to install project-specific tools, or use [`host_commands`](/guide/sandbox/features/#host-command-proxying) to proxy commands from the container to the host's toolchain environment.
+The Lima backend has built-in support for [Nix](https://nixos.org/), [Devbox](https://www.jetify.com/devbox) and [devenv](https://devenv.sh/) to provide declarative, cached toolchain management inside VMs. For the container backend, use a [custom Dockerfile](/guide/sandbox/container/#custom-images) to install project-specific tools, or use [`host_commands`](/guide/sandbox/features/#host-command-proxying) to proxy commands from the container to the host's toolchain environment.
 
-By default (`toolchain: auto`), workmux checks for `devbox.json` or `flake.nix` in the project root and wraps agent commands in the appropriate environment:
+By default (`toolchain: auto`), workmux checks for `devbox.json`, `devenv.nix` or `flake.nix` in the project root and wraps agent commands in the appropriate environment:
 
 - **Devbox**: Commands run via `devbox run -- <command>`
+- **devenv**: Commands run via `devenv shell -- bash -c '<command>'`
 - **Nix flakes**: Commands run via `nix develop --command bash -c '<command>'`
 
-If both `devbox.json` and `flake.nix` exist, Devbox takes priority.
+If several exist, the priority is Devbox, then devenv, then Nix flakes. For devenv, workmux also looks for `devenv.nix` in parent directories, up to the root of the Git checkout, so a project in a monorepo subdirectory works when the agent starts below it.
 
 ### Example: Rust project with Devbox
 
@@ -280,6 +281,22 @@ When workmux creates a sandbox, the agent automatically has access to `rustc`, `
 }
 ```
 
+### Example: Rust project with devenv
+
+Add a `devenv.nix` to your project root:
+
+```nix
+{ pkgs, ... }:
+{
+  languages.rust.enable = true;
+  packages = [ pkgs.just pkgs.ripgrep ];
+}
+```
+
+When workmux creates a sandbox, the agent runs inside `devenv shell`. The first session in a worktree evaluates the environment, which can take a while; later sessions reuse it. The devenv TUI is turned off for these sessions (`DEVENV_TUI=false`) so it doesn't compete with the agent for the terminal.
+
+devenv keeps its per-project state in `.devenv/` inside the project, and the VM sees the same files as the host. To keep the VM's Linux state away from the host's own `.devenv`, workmux mounts a VM-local directory (`~/.cache/workmux/devenv/<hash>`, one per project path) over `.devenv` inside the VM when a session starts. This needs `sudo` in the VM, which Lima VMs provide by default. If the mount fails, the session does not start. The host sees an empty `.devenv` directory.
+
 ### Disabling toolchain integration
 
 To disable auto-detection (e.g., if your project has a `devbox.json` that should not be used in the sandbox):
@@ -290,25 +307,25 @@ sandbox:
   toolchain: off
 ```
 
-This skips Nix and Devbox installation during provisioning and disables runtime toolchain wrapping.
+This skips Nix, Devbox and devenv installation during provisioning and disables runtime toolchain wrapping.
 
 To force a specific toolchain mode regardless of which config files exist:
 
 ```yaml
 sandbox:
   backend: lima
-  toolchain: devbox # or: flake
+  toolchain: devbox # or: devenv, flake
 ```
 
 ### How it works
 
-Nix and Devbox are installed during VM provisioning only when needed (when `devbox.json` or `flake.nix` exists in the project, or `toolchain` is explicitly set). Tools declared in these files are downloaded as pre-built binaries from the Nix binary cache, so no compilation is needed.
+Nix and Devbox (or devenv) are installed during VM provisioning only when needed (when `devbox.json`, `devenv.nix` or `flake.nix` exists in the project, or `toolchain` is explicitly set). Tools declared in these files are downloaded as pre-built binaries from the Nix binary cache, so no compilation is needed.
 
 The `/nix/store` persists inside the VM across sessions, so subsequent activations are instant. If the VM is pruned with `workmux sandbox prune`, packages will be re-downloaded on next use.
 
 ### Toolchain vs provisioning
 
-Use **toolchain** (`devbox.json`/`flake.nix`) for project-specific development tools like compilers, linters, and build tools. Changes take effect on the next sandboxed session without recreating the VM.
+Use **toolchain** (`devbox.json`/`devenv.nix`/`flake.nix`) for project-specific development tools like compilers, linters, and build tools. Changes take effect on the next sandboxed session without recreating the VM.
 
 Use **provisioning** for one-time VM setup like system packages, shell configuration, or services that need to run as root. Provisioning only runs on VM creation.
 

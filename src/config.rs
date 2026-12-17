@@ -1828,18 +1828,20 @@ pub enum SandboxTarget {
 }
 
 /// Toolchain integration mode for Lima sandboxes.
-/// Controls whether devbox.json/flake.nix are detected and used
+/// Controls whether devbox.json/devenv.nix/flake.nix are detected and used
 /// to wrap agent commands with the appropriate environment.
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ToolchainMode {
-    /// Auto-detect devbox.json or flake.nix and wrap commands (default)
+    /// Auto-detect devbox.json, devenv.nix or flake.nix and wrap commands (default)
     #[default]
     Auto,
     /// Disable toolchain integration
     Off,
     /// Force Devbox mode (use devbox.json)
     Devbox,
+    /// Force devenv mode (use devenv.nix)
+    Devenv,
     /// Force Nix flake mode (use flake.nix)
     Flake,
 }
@@ -2474,7 +2476,7 @@ pub struct SandboxConfig {
     pub rpc_host: Option<String>,
 
     /// Toolchain integration mode for sandboxes.
-    /// Controls automatic detection and use of devbox.json/flake.nix.
+    /// Controls automatic detection and use of devbox.json/devenv.nix/flake.nix.
     /// Default: auto (detect and wrap automatically)
     #[serde(default)]
     pub toolchain: Option<ToolchainMode>,
@@ -6187,6 +6189,12 @@ projects: {"~/app": missing.yaml}
     fn sandbox_toolchain_defaults_to_auto() {
         let config = SandboxConfig::default();
         assert_eq!(config.toolchain(), ToolchainMode::Auto);
+    }
+
+    #[test]
+    fn sandbox_toolchain_parses_devenv() {
+        let config: Config = serde_yaml::from_str("sandbox:\n  toolchain: devenv\n").unwrap();
+        assert_eq!(config.sandbox.toolchain(), ToolchainMode::Devenv);
     }
 
     #[test]
