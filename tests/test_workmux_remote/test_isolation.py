@@ -24,8 +24,9 @@ def test_host_agent_and_missing_cli_before_state(
     mux_server: TmuxEnvironment,
     workmux_exe_path: Path,
     mux_repo_path: Path,
-    node: Node,
+    unprovisioned_node: Node,
 ):
+    node = unprovisioned_node
     follow_sandbox(mux_server)
     program = mux_server.home_path / "isolation-agent"
     shell = write_script(

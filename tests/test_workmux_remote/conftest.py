@@ -164,13 +164,11 @@ def pinned_node_binary(workmux_exe_path: Path) -> Path:
 
 
 @pytest.fixture
-def node(
-    mux_server: TmuxEnvironment, workmux_exe_path: Path, pinned_node_binary: Path
+def unprovisioned_node(
+    mux_server: TmuxEnvironment, workmux_exe_path: Path
 ) -> Iterator[Node]:
     # A short root keeps the node's tmux socket under the root.
     root = Path(tempfile.mkdtemp(prefix="wmn-", dir="/tmp")).resolve()
-    (root / "bin").mkdir()
-    os.link(pinned_node_binary, root / "bin" / pinned_node_binary.name)
     config = {
         "nerdfont": False,
         "remotes": {
@@ -189,6 +187,14 @@ def node(
     yield node
     node.tmux("kill-server")
     shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.fixture
+def node(unprovisioned_node: Node, pinned_node_binary: Path) -> Node:
+    directory = unprovisioned_node.root / "bin"
+    directory.mkdir()
+    os.link(pinned_node_binary, directory / pinned_node_binary.name)
+    return unprovisioned_node
 
 
 def git(cwd: Path, *args: str) -> str:
