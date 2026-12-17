@@ -2328,16 +2328,16 @@ agents, and merging all continue to work normally across the sandbox boundary.
 
 ### Backends
 
-|                 | Container (Docker/Podman/Apple Container)  | Lima VM                         |
-| --------------- | ------------------------------------------ | ------------------------------- |
-| **Isolation**   | Process/VM-level                           | Machine-level (virtual machine) |
-| **Persistence** | Ephemeral (new container per session)      | Persistent (stateful VMs)       |
-| **Toolchain**   | Custom Dockerfile or host command proxying | Built-in Nix & Devbox support   |
-| **Network**     | Optional restrictions (domain allowlist)   | Unrestricted                    |
+|                 | Container (Docker/Podman/Apple Container)  | Lima VM                               |
+| --------------- | ------------------------------------------ | ------------------------------------- |
+| **Isolation**   | Process/VM-level                           | Machine-level (virtual machine)       |
+| **Persistence** | Ephemeral (new container per session)      | Persistent (stateful VMs)             |
+| **Toolchain**   | Custom Dockerfile or host command proxying | Built-in Nix, Devbox & devenv support |
+| **Network**     | Optional restrictions (domain allowlist)   | Unrestricted                          |
 
 Container is a good default: simple to set up and ephemeral, so no state
 accumulates between sessions. Choose Lima if you want persistent VMs with
-built-in Nix/Devbox toolchain support.
+built-in Nix/Devbox/devenv toolchain support.
 
 ### Quick start
 

@@ -5,6 +5,51 @@ use serde_yaml::Value;
 
 use super::mounts::Mount;
 use crate::config::SandboxConfig;
+use crate::sandbox::toolchain::DetectedToolchain;
+
+/// Install Nix (needs root for /nix). Prerequisite for the Devbox and devenv installs.
+const NIX_INSTALL: &str = r#"
+# Install Nix via Determinate Systems installer (needs root for /nix)
+if ! command -v nix >/dev/null 2>&1; then
+    curl --proto '=https' --tlsv1.2 -sSf -L https://install.determinate.systems/nix | \
+      sudo sh -s -- install linux --init none --no-confirm
+    # Single-user VM: make nix store writable by the user so nix/devbox
+    # can install packages without root
+    sudo chown -R "$(id -u):$(id -g)" /nix
+fi
+
+# Source nix profile for this script and future login shells
+if [ -f /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh ]; then
+    . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
+fi
+if ! grep -q 'nix-daemon.sh' ~/.profile 2>/dev/null; then
+    echo '. /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh' >> ~/.profile
+fi
+"#;
+
+const DEVBOX_INSTALL: &str = r#"
+# Install Devbox (needs root for /usr/local/bin)
+if ! command -v devbox >/dev/null 2>&1; then
+    curl -fsSL https://get.jetify.com/devbox | sudo bash -s -- -f
+    # Launcher script has execute-only perms; bash needs read permission
+    sudo chmod +r /usr/local/bin/devbox
+    # Trigger download of the real binary during provisioning
+    devbox version
+fi
+"#;
+
+/// Install devenv as a GC-rooted build linked into ~/.local/bin, which is on
+/// the PATH of agent sessions (see `run_lima`). Not `nix profile install`: that
+/// would depend on where the profile's bin directory ends up on PATH.
+const DEVENV_INSTALL: &str = r#"
+# Install devenv
+if ! command -v devenv >/dev/null 2>&1; then
+    mkdir -p "$HOME/.local/bin" "$HOME/.local/share/workmux"
+    nix build nixpkgs#devenv --out-link "$HOME/.local/share/workmux/devenv"
+    ln -sfn "$HOME/.local/share/workmux/devenv/bin/devenv" "$HOME/.local/bin/devenv"
+    "$HOME/.local/bin/devenv" version
+fi
+"#;
 
 /// Generate the shell commands to install a specific agent in a Lima VM.
 ///
@@ -92,12 +137,15 @@ sudo ln -sfn "$BUN_INSTALL/bin/omp" /usr/local/bin/omp
 ///
 /// The `agent` parameter determines which CLI tool is installed during
 /// provisioning (e.g. "claude", "codex", "gemini", "opencode").
+///
+/// The `toolchain` determines which Nix-based tools are installed: nothing for
+/// `None`, Nix and devenv for `Devenv`, Nix and Devbox otherwise.
 pub fn generate_lima_config(
     _instance_name: &str,
     mounts: &[Mount],
     sandbox_config: &SandboxConfig,
     agent: &str,
-    needs_nix: bool,
+    toolchain: &DetectedToolchain,
 ) -> Result<String> {
     let mut config = serde_yaml::Mapping::new();
 
@@ -210,37 +258,13 @@ PROFILESCRIPT
 
         let agent_install = lima_install_script_for_agent(agent);
 
-        // Only install Nix/Devbox when the project actually needs it
-        let nix_devbox_install = if needs_nix {
-            r#"
-# Install Nix via Determinate Systems installer (needs root for /nix)
-if ! command -v nix >/dev/null 2>&1; then
-    curl --proto '=https' --tlsv1.2 -sSf -L https://install.determinate.systems/nix | \
-      sudo sh -s -- install linux --init none --no-confirm
-    # Single-user VM: make nix store writable by the user so nix/devbox
-    # can install packages without root
-    sudo chown -R "$(id -u):$(id -g)" /nix
-fi
-
-# Source nix profile for this script and future login shells
-if [ -f /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh ]; then
-    . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
-fi
-if ! grep -q 'nix-daemon.sh' ~/.profile 2>/dev/null; then
-    echo '. /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh' >> ~/.profile
-fi
-
-# Install Devbox (needs root for /usr/local/bin)
-if ! command -v devbox >/dev/null 2>&1; then
-    curl -fsSL https://get.jetify.com/devbox | sudo bash -s -- -f
-    # Launcher script has execute-only perms; bash needs read permission
-    sudo chmod +r /usr/local/bin/devbox
-    # Trigger download of the real binary during provisioning
-    devbox version
-fi
-"#
-        } else {
-            ""
+        // Only install Nix and its tools when the project actually needs them
+        let nix_toolchain_install = match toolchain {
+            DetectedToolchain::None => String::new(),
+            DetectedToolchain::Devenv => format!("{NIX_INSTALL}{DEVENV_INSTALL}"),
+            DetectedToolchain::Devbox | DetectedToolchain::Flake => {
+                format!("{NIX_INSTALL}{DEVBOX_INSTALL}")
+            }
         };
 
         let user_script = format!(
@@ -250,7 +274,7 @@ set -eux
 curl -fsSL https://raw.githubusercontent.com/raine/workmux/main/scripts/install.sh | bash
 # Ensure ~/.local/bin is on PATH for non-interactive shells
 echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile
-{nix_devbox_install}"#
+{nix_toolchain_install}"#
         );
 
         let mut system_provision = serde_yaml::Mapping::new();
@@ -292,7 +316,11 @@ mod tests {
             &default_test_mounts(),
             sandbox_config,
             agent,
-            with_nix,
+            &if with_nix {
+                DetectedToolchain::Devbox
+            } else {
+                DetectedToolchain::None
+            },
         )
         .unwrap()
     }
@@ -333,8 +361,14 @@ mod tests {
         ];
 
         let sandbox_config = SandboxConfig::default();
-        let yaml =
-            generate_lima_config("test-vm", &mounts, &sandbox_config, "claude", true).unwrap();
+        let yaml = generate_lima_config(
+            "test-vm",
+            &mounts,
+            &sandbox_config,
+            "claude",
+            &DetectedToolchain::Devbox,
+        )
+        .unwrap();
 
         // Basic sanity checks
         assert!(yaml.contains("images:"));
@@ -499,8 +533,14 @@ mod tests {
         ];
 
         let sandbox_config = SandboxConfig::default();
-        let yaml =
-            generate_lima_config("test-vm", &mounts, &sandbox_config, "claude", true).unwrap();
+        let yaml = generate_lima_config(
+            "test-vm",
+            &mounts,
+            &sandbox_config,
+            "claude",
+            &DetectedToolchain::Devbox,
+        )
+        .unwrap();
 
         let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
         let mount_list = parsed["mounts"].as_sequence().unwrap();
@@ -523,8 +563,14 @@ mod tests {
     fn test_generate_lima_config_codex_agent() {
         let mounts = vec![Mount::rw(PathBuf::from("/tmp/test"))];
         let sandbox_config = SandboxConfig::default();
-        let yaml =
-            generate_lima_config("test-vm", &mounts, &sandbox_config, "codex", true).unwrap();
+        let yaml = generate_lima_config(
+            "test-vm",
+            &mounts,
+            &sandbox_config,
+            "codex",
+            &DetectedToolchain::Devbox,
+        )
+        .unwrap();
 
         // Should install codex, not claude
         assert!(yaml.contains("codex"));
@@ -542,8 +588,14 @@ mod tests {
     fn test_generate_lima_config_gemini_agent() {
         let mounts = vec![Mount::rw(PathBuf::from("/tmp/test"))];
         let sandbox_config = SandboxConfig::default();
-        let yaml =
-            generate_lima_config("test-vm", &mounts, &sandbox_config, "gemini", true).unwrap();
+        let yaml = generate_lima_config(
+            "test-vm",
+            &mounts,
+            &sandbox_config,
+            "gemini",
+            &DetectedToolchain::Devbox,
+        )
+        .unwrap();
 
         // Should install Node.js and Gemini CLI
         assert!(yaml.contains("nodesource.com"));
@@ -556,8 +608,14 @@ mod tests {
     fn test_generate_lima_config_opencode_agent() {
         let mounts = vec![Mount::rw(PathBuf::from("/tmp/test"))];
         let sandbox_config = SandboxConfig::default();
-        let yaml =
-            generate_lima_config("test-vm", &mounts, &sandbox_config, "opencode", true).unwrap();
+        let yaml = generate_lima_config(
+            "test-vm",
+            &mounts,
+            &sandbox_config,
+            "opencode",
+            &DetectedToolchain::Devbox,
+        )
+        .unwrap();
 
         assert!(yaml.contains("opencode.ai/install"));
         assert!(!yaml.contains("claude.ai/install.sh"));
@@ -568,7 +626,14 @@ mod tests {
     fn test_generate_lima_config_pi_agent() {
         let mounts = vec![Mount::rw(PathBuf::from("/tmp/test"))];
         let sandbox_config = SandboxConfig::default();
-        let yaml = generate_lima_config("test-vm", &mounts, &sandbox_config, "pi", true).unwrap();
+        let yaml = generate_lima_config(
+            "test-vm",
+            &mounts,
+            &sandbox_config,
+            "pi",
+            &DetectedToolchain::Devbox,
+        )
+        .unwrap();
 
         assert!(yaml.contains("@earendil-works/pi-coding-agent"));
         assert!(yaml.contains("npm install -g --ignore-scripts"));
@@ -580,7 +645,14 @@ mod tests {
     fn test_generate_lima_config_omp_agent() {
         let mounts = vec![Mount::rw(PathBuf::from("/tmp/test"))];
         let sandbox_config = SandboxConfig::default();
-        let yaml = generate_lima_config("test-vm", &mounts, &sandbox_config, "omp", true).unwrap();
+        let yaml = generate_lima_config(
+            "test-vm",
+            &mounts,
+            &sandbox_config,
+            "omp",
+            &DetectedToolchain::Devbox,
+        )
+        .unwrap();
 
         assert!(yaml.contains("@oh-my-pi/pi-coding-agent"));
         assert!(yaml.contains("bun install -g"));
@@ -596,8 +668,14 @@ mod tests {
     fn test_generate_lima_config_unknown_agent() {
         let mounts = vec![Mount::rw(PathBuf::from("/tmp/test"))];
         let sandbox_config = SandboxConfig::default();
-        let yaml = generate_lima_config("test-vm", &mounts, &sandbox_config, "custom-agent", true)
-            .unwrap();
+        let yaml = generate_lima_config(
+            "test-vm",
+            &mounts,
+            &sandbox_config,
+            "custom-agent",
+            &DetectedToolchain::Devbox,
+        )
+        .unwrap();
 
         // Should have a comment about no built-in script
         assert!(yaml.contains("No built-in install script for agent: custom-agent"));
@@ -611,8 +689,14 @@ mod tests {
     fn test_generate_lima_config_claude_includes_config_symlink() {
         let mounts = vec![Mount::rw(PathBuf::from("/tmp/test"))];
         let sandbox_config = SandboxConfig::default();
-        let yaml =
-            generate_lima_config("test-vm", &mounts, &sandbox_config, "claude", true).unwrap();
+        let yaml = generate_lima_config(
+            "test-vm",
+            &mounts,
+            &sandbox_config,
+            "claude",
+            &DetectedToolchain::Devbox,
+        )
+        .unwrap();
 
         // Claude agent should include config symlink
         assert!(
@@ -624,16 +708,57 @@ mod tests {
     fn test_generate_lima_config_no_nix_when_not_needed() {
         let mounts = vec![Mount::rw(PathBuf::from("/tmp/test"))];
         let sandbox_config = SandboxConfig::default();
-        let yaml =
-            generate_lima_config("test-vm", &mounts, &sandbox_config, "claude", false).unwrap();
+        let yaml = generate_lima_config(
+            "test-vm",
+            &mounts,
+            &sandbox_config,
+            "claude",
+            &DetectedToolchain::None,
+        )
+        .unwrap();
 
-        // Should NOT install Nix or Devbox
+        // Should NOT install Nix, Devbox or devenv
         assert!(!yaml.contains("install.determinate.systems/nix"));
         assert!(!yaml.contains("get.jetify.com/devbox"));
+        assert!(!yaml.contains("nixpkgs#devenv"));
 
         // Should still install agent and workmux
         assert!(yaml.contains("claude.ai/install.sh"));
         assert!(yaml.contains("workmux/main/scripts/install.sh"));
+    }
+
+    #[test]
+    fn test_generate_lima_config_devenv_installs_nix_and_devenv_only() {
+        let mounts = vec![Mount::rw(PathBuf::from("/tmp/test"))];
+        let sandbox_config = SandboxConfig::default();
+        let yaml = generate_lima_config(
+            "test-vm",
+            &mounts,
+            &sandbox_config,
+            "claude",
+            &DetectedToolchain::Devenv,
+        )
+        .unwrap();
+
+        assert!(yaml.contains("install.determinate.systems/nix"));
+        assert!(yaml.contains("nix build nixpkgs#devenv"));
+        assert!(yaml.contains(r#"ln -sfn "$HOME/.local/share/workmux/devenv/bin/devenv""#));
+        assert!(!yaml.contains("get.jetify.com/devbox"));
+    }
+
+    #[test]
+    fn test_generate_lima_config_devbox_and_flake_install_nix_and_devbox() {
+        let mounts = vec![Mount::rw(PathBuf::from("/tmp/test"))];
+        let sandbox_config = SandboxConfig::default();
+        for toolchain in [DetectedToolchain::Devbox, DetectedToolchain::Flake] {
+            let yaml =
+                generate_lima_config("test-vm", &mounts, &sandbox_config, "claude", &toolchain)
+                    .unwrap();
+
+            assert!(yaml.contains("install.determinate.systems/nix"));
+            assert!(yaml.contains("get.jetify.com/devbox"));
+            assert!(!yaml.contains("nixpkgs#devenv"));
+        }
     }
 
     #[test]
