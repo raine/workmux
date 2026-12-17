@@ -22,9 +22,13 @@ editUrl: https://github.com/raine/workmux/edit/main/CHANGELOG.md
 <!-- skipped: v0.1.25 -->
 <!-- skipped: v0.1.8 -->
 
-## Unreleased
+## v0.1.289 (2026-12-18)
 
-- Zellij: Insert new tabs right after the tab you ran the command from, like tmux, instead of at the end of the tab bar. `window_placement: rightmost` and `after:N` still append.
+- Add personal per-project configuration outside the repository. Use `projects` in your global config to share settings across all linked worktrees. See [personal project settings](https://workmux.dev/guide/configuration#personal-project-settings). ([#390](https://github.com/raine/workmux/issues/390))
+- Dashboard: Add an optional `window_name` column to `dashboard.agent_columns` to distinguish agents by their window names. ([#389](https://github.com/raine/workmux/pull/389))
+- Zellij: Insert new tabs right after the tab you ran the command from, like tmux, instead of at the end of the tab bar. `window_placement: rightmost` and `after:N` still append. ([#394](https://github.com/raine/workmux/issues/394))
+- Zellij: Fix `workmux capture` failing to capture the requested pane's output. ([#391](https://github.com/raine/workmux/issues/391))
+- Zellij: Fix session detection when running workmux outside Zellij.
 
 ## v0.1.288 (2026-12-14)
 
