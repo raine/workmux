@@ -167,6 +167,7 @@ pub fn run() -> Result<()> {
     let mut project_config_cache = ProjectConfigCache::default();
     let mut seen_config_version = 0;
     let mut last_config_dirs: HashSet<PathBuf> = HashSet::new();
+    let mut last_personal_files = HashSet::new();
 
     while !term.load(Ordering::Relaxed) {
         let now = Instant::now();
@@ -302,7 +303,7 @@ pub fn run() -> Result<()> {
                 &live_paths,
                 now,
                 invalidated,
-                crate::config::discover_project_config,
+                crate::config::project_config_observer(),
             );
             if resolution.changed {
                 reload_daemon_config(&config);
@@ -312,9 +313,16 @@ pub fn run() -> Result<()> {
                     seen_config_version = previous + 1;
                 }
             }
-            if resolution.reconciled || resolution.directories != last_config_dirs {
-                let _ = config_paths_tx.send(resolution.directories.clone().into());
+            if resolution.reconciled
+                || resolution.directories != last_config_dirs
+                || resolution.personal_files != last_personal_files
+            {
+                let _ = config_paths_tx.send(workers::ConfigWatchPaths::new(
+                    resolution.directories.clone(),
+                    resolution.personal_files.clone(),
+                ));
                 last_config_dirs = resolution.directories;
+                last_personal_files = resolution.personal_files;
             }
             let (
                 position,

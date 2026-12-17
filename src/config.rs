@@ -897,6 +897,10 @@ pub struct WindowConfig {
 /// Configuration for the workmux tool, read from .workmux.yaml
 #[derive(Debug, Deserialize, Serialize, Default, Clone)]
 pub struct Config {
+    /// Only the global file can select personal configs. Never export local paths.
+    #[serde(default, skip_serializing)]
+    pub(crate) projects: BTreeMap<String, String>,
+
     /// The primary branch to merge into (optional, auto-detected if not set)
     #[serde(default)]
     pub main_branch: Option<String>,
@@ -2619,24 +2623,99 @@ pub(crate) struct ProjectConfigDiscovery {
     repository: Option<git::RepositoryIdentity>,
     main_root: Option<PathBuf>,
     repository_stamps: Vec<(u64, u64)>,
-    config_stamp: Option<(u64, u64, u64, i64, i64, i64, i64)>,
+    config_stamp: Option<ConfigStamp>,
+    personal: Option<(PathBuf, Option<ConfigStamp>)>,
+}
+
+type ConfigStamp = (u64, u64, u64, i64, i64, i64, i64);
+
+fn config_stamp(path: &Path) -> std::io::Result<ConfigStamp> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::metadata(path)?;
+    Ok((
+        metadata.dev(),
+        metadata.ino(),
+        metadata.len(),
+        metadata.mtime(),
+        metadata.mtime_nsec(),
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+    ))
 }
 
 impl ProjectConfigDiscovery {
+    pub(crate) fn personal_file(&self) -> Option<&Path> {
+        self.personal.as_ref().map(|(path, _)| path.as_path())
+    }
+
+    fn personal_path(
+        &self,
+        projects: &BTreeMap<String, String>,
+        global_dir: &Path,
+    ) -> anyhow::Result<Option<PathBuf>> {
+        let Some(repo) = &self.repository else {
+            return Ok(None);
+        };
+        if projects.is_empty() {
+            return Ok(None);
+        }
+        // A linked checkout with its own config did not need the main root
+        // during the search for .workmux.yaml.
+        let main = if repo.admin_dir == repo.common_dir {
+            repo.worktree.clone()
+        } else if let Some(root) = &self.main_root {
+            root.clone()
+        } else {
+            git::get_main_worktree_root_in(Some(&repo.worktree))?.canonicalize()?
+        };
+        let mut matched = None;
+        for (key, value) in projects {
+            let root = crate::util::expand_tilde(key);
+            anyhow::ensure!(
+                root.is_absolute(),
+                "projects key must be an absolute path or start with ~/: {key}"
+            );
+            // Entries for checkouts on other machines may not exist here.
+            if root.canonicalize().ok().as_ref() == Some(&main) {
+                anyhow::ensure!(
+                    matched.is_none(),
+                    "Multiple projects entries match {}",
+                    main.display()
+                );
+                matched = Some(global_dir.join(crate::util::expand_tilde(value)));
+            }
+        }
+        Ok(matched)
+    }
+
     fn with_location(mut self, location: ConfigLocation) -> anyhow::Result<Self> {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = std::fs::metadata(&location.config_path)?;
-        self.config_stamp = Some((
-            metadata.dev(),
-            metadata.ino(),
-            metadata.len(),
-            metadata.mtime(),
-            metadata.mtime_nsec(),
-            metadata.ctime(),
-            metadata.ctime_nsec(),
-        ));
+        self.config_stamp = Some(config_stamp(&location.config_path)?);
         self.location = Some(location);
         Ok(self)
+    }
+}
+
+/// Share one global read across a sidebar cache sweep, including no reads
+/// when all entries are fresh. Track the mapped file even with a repo config.
+pub(crate) fn project_config_observer()
+-> impl FnMut(&Path) -> anyhow::Result<ProjectConfigDiscovery> {
+    let global = std::cell::LazyCell::new(|| {
+        Config::load_global().map(|(config, dir)| (config.projects, dir))
+    });
+    move |path| {
+        let mut discovery = discover_project_config(path)?;
+        let (projects, dir) = global
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+        if let Some(path) = discovery.personal_path(projects, dir)? {
+            let stamp = match config_stamp(&path) {
+                Ok(stamp) => Some(stamp),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            };
+            discovery.personal = Some((path, stamp));
+        }
+        Ok(discovery)
     }
 }
 
@@ -2649,6 +2728,7 @@ pub(crate) fn discover_project_config(start_dir: &Path) -> anyhow::Result<Projec
         main_root: None,
         repository_stamps: Vec::new(),
         config_stamp: None,
+        personal: None,
     };
     let Some(repo_root) = git::worktree_root_if_present(start_dir)? else {
         return Ok(discovery);
@@ -2997,7 +3077,7 @@ impl Config {
         }
 
         debug!(start_dir = %start_dir.display(), "config:loading with location from");
-        let global_config = Self::load_global()?.unwrap_or_default();
+        let (mut global_config, global_dir) = Self::load_global()?;
 
         let (project_config, location) = if let Some(path) = config_override {
             let meta = std::fs::metadata(path)
@@ -3027,7 +3107,18 @@ impl Config {
             };
             (config, Some(location))
         } else {
-            let location = find_project_config(start_dir)?;
+            let location = if global_config.projects.is_empty() {
+                find_project_config(start_dir)?
+            } else {
+                let discovery = discover_project_config(start_dir)?;
+                if let Some(path) = discovery.personal_path(&global_config.projects, &global_dir)? {
+                    let personal = Self::load_required(&path).with_context(|| {
+                        format!("Failed to load personal config {}", path.display())
+                    })?;
+                    global_config = global_config.merge(personal);
+                }
+                discovery.location
+            };
             let project_config = if let Some(ref loc) = location {
                 Self::load_from_path(&loc.config_path)?.unwrap_or_default()
             } else {
@@ -3170,13 +3261,20 @@ impl Config {
     ///
     /// Uses `global_config_path()` which resolves via XDG_CONFIG_HOME with
     /// legacy fallback.
-    fn load_global() -> anyhow::Result<Option<Self>> {
-        if let Some(path) = global_config_path()
-            && path.exists()
-        {
-            return Self::load_from_path(&path);
+    fn load_global() -> anyhow::Result<(Self, PathBuf)> {
+        let Some(mut path) = global_config_path() else {
+            return Ok(Default::default());
+        };
+        let config = Self::load_from_path(&path)?.unwrap_or_default();
+        path.pop();
+        Ok((config, path))
+    }
+
+    fn load_required(path: &Path) -> anyhow::Result<Self> {
+        if !fs::metadata(path)?.is_file() {
+            anyhow::bail!("Config must be a regular file: {}", path.display());
         }
-        Ok(None)
+        Self::load_from_path(path)?.context("Config file disappeared")
     }
 
     /// Merge a project config into a global config.
@@ -5627,6 +5725,132 @@ agents:
 
     use super::find_project_config;
     use std::fs;
+
+    #[test]
+    fn personal_project_layers_follow_main_checkout() {
+        const TEST: &str = "config::tests::personal_project_layers_follow_main_checkout";
+        if !test_support::is_isolated_child(TEST) {
+            let home = TempDir::new().unwrap();
+            test_support::run_isolated_test(
+                TEST,
+                home.path(),
+                &[
+                    ("HOME", home.path()),
+                    ("XDG_CONFIG_HOME", &home.path().join("xdg")),
+                ],
+            );
+            return;
+        }
+        let home = std::env::current_dir().unwrap();
+        let repo = home.join("app");
+        let linked = home.join("feature");
+        let other = home.join("other/app");
+        for root in [&repo, &other] {
+            fs::create_dir_all(root).unwrap();
+            test_support::init_repo(root);
+        }
+        test_support::run_git(
+            &repo,
+            &["worktree", "add", "-b", "feature", linked.to_str().unwrap()],
+        );
+        std::os::unix::fs::symlink(&repo, home.join("alias")).unwrap();
+        let global = home.join("xdg/workmux/config.yml");
+        let personal = home.join("xdg/workmux/projects/app.yaml");
+        fs::create_dir_all(personal.parent().unwrap()).unwrap();
+        fs::write(
+            &global,
+            r#"
+projects:
+  ~/alias: projects/app.yaml
+  ~/missing: missing.yaml
+agent: global
+post_create: [global]
+panes: [{command: global}]
+"#,
+        )
+        .unwrap();
+        let load = |path: &std::path::Path| Config::load_with_location_from(path, None);
+        assert_eq!(load(&other).unwrap().0.agent.as_deref(), Some("global"));
+        assert!(
+            load(&repo)
+                .unwrap_err()
+                .to_string()
+                .contains("projects/app.yaml")
+        );
+        fs::write(&personal, "agent: [").unwrap();
+        assert!(format!("{:#}", load(&linked).unwrap_err()).contains("Failed to parse"));
+        fs::write(
+            &personal,
+            r#"
+agent: codex
+post_create: ["<global>", personal]
+windows: [{name: editor}]
+agents: {codex: untrusted}
+projects: {"~/app": missing.yaml}
+"#,
+        )
+        .unwrap();
+        for root in [&repo, &linked] {
+            let (cfg, location) = load(root).unwrap();
+            assert!(location.is_none());
+            assert_eq!(cfg.agent.as_deref(), Some("codex"));
+            assert!(cfg.agents.is_empty() && cfg.projects.is_empty());
+            assert_eq!(cfg.post_create.unwrap(), ["global", "personal"]);
+            assert!(cfg.windows.is_some() && cfg.panes.is_none());
+        }
+        let nested = linked.join("backend");
+        fs::create_dir(&nested).unwrap();
+        fs::write(
+            nested.join(".workmux.yaml"),
+            r#"
+agent: team
+post_create: ["<global>", repo]
+panes: [{command: repo}]
+projects: {"~/app": missing.yaml}
+"#,
+        )
+        .unwrap();
+        let (cfg, location) = load(&nested).unwrap();
+        let location = location.unwrap();
+        assert_eq!(location.config_dir, nested);
+        assert_eq!(location.rel_dir, std::path::Path::new("backend"));
+        assert_eq!(cfg.agent.as_deref(), Some("team"));
+        assert_eq!(cfg.post_create.unwrap(), ["global", "personal", "repo"]);
+        assert!(cfg.windows.is_none());
+        assert_eq!(cfg.panes.unwrap()[0].command.as_deref(), Some("repo"));
+        let mut observe = super::project_config_observer();
+        let before = observe(&nested).unwrap();
+        fs::write(&personal, "agent: edited").unwrap();
+        let after = observe(&nested).unwrap();
+        assert_ne!(before, after);
+        fs::remove_file(&personal).unwrap();
+        assert_ne!(after, observe(&nested).unwrap());
+        let explicit = home.join("explicit.yaml");
+        fs::write(&explicit, "post_create: ['<global>', explicit]").unwrap();
+        let (cfg, location) =
+            Config::load_with_location_from_override(&nested, None, Some(&explicit)).unwrap();
+        assert_eq!(cfg.post_create.unwrap(), ["global", "explicit"]);
+        assert!(location.unwrap().rel_dir.as_os_str().is_empty());
+        fs::write(&global, "projects: { '~/app': '~/explicit.yaml' }").unwrap();
+        assert_eq!(load(&linked).unwrap().0.post_create.unwrap(), ["explicit"]);
+        fs::write(&global, "projects: { '~/app': a.yaml, '~/alias': b.yaml }").unwrap();
+        assert!(
+            load(&repo)
+                .unwrap_err()
+                .to_string()
+                .contains("Multiple projects")
+        );
+        fs::write(&global, "projects: { '~/app': projects }").unwrap();
+        assert!(format!("{:#}", load(&repo).unwrap_err()).contains("regular file"));
+        fs::write(&global, "projects: { app: foo.yaml }").unwrap();
+        assert!(
+            load(&repo)
+                .unwrap_err()
+                .to_string()
+                .contains("absolute path")
+        );
+        println!("{}", test_support::ISOLATED_TEST_CANARY);
+    }
 
     #[test]
     fn project_discovery_repository_fallback_is_isolated() {

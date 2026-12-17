@@ -252,10 +252,12 @@ For manual installation, see
 
 ## Configuration
 
-workmux uses a two-level configuration system:
+workmux loads settings in order of increasing priority.
 
 - **Global** (`~/.config/workmux/config.yaml`): Personal defaults for all
   projects
+- **[Personal project](https://workmux.dev/guide/configuration/#personal-project-settings)**
+  (optional) — a file outside the repository shared by its worktrees
 - **Project** (`.workmux.yaml`): Project-specific overrides
 
 Project settings override global settings. When you run workmux from a
