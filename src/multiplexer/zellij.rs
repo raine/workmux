@@ -1716,12 +1716,7 @@ impl Multiplexer for ZellijBackend {
                     .then_some(p.id)
             })
         });
-        let plan = plan_split(
-            tab_inactive,
-            tab_targetable,
-            focused_in_tab,
-            target_numeric,
-        );
+        let plan = plan_split(tab_inactive, tab_targetable, focused_in_tab, target_numeric);
         let previous_tab = if tab_inactive { active_tab } else { None };
 
         if plan.go_to_tab
