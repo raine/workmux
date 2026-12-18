@@ -5,9 +5,9 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::de::DeserializeOwned;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 use std::time::Duration;
 use tracing::{debug, warn};
 
@@ -27,11 +27,6 @@ pub struct ZellijBackend {
     session_name: Option<String>,
     /// Lazily probed CLI capabilities (depends on the installed zellij).
     caps: OnceLock<ZellijCaps>,
-    /// Tabs created without focus by this process, mapped to the pane that
-    /// holds focus inside the tab. `new-pane --no-focus` keeps that pane
-    /// unchanged, and zellij cannot split an arbitrary pane of a background
-    /// tab, so splitting any other pane needs a temporary `focus-pane-id`.
-    background_tabs: Mutex<HashMap<u32, u32>>,
 }
 
 /// Zellij CLI flags that are missing on older supported versions (0.44.1).
@@ -443,6 +438,31 @@ fn as_strs(args: &[String]) -> Vec<&str> {
     args.iter().map(String::as_str).collect()
 }
 
+/// How `split_pane` reaches its target pane.
+#[derive(Debug, PartialEq, Eq)]
+struct SplitPlan {
+    /// Pass `--tab-id` to `new-pane` (splits the tab's focused pane, no tab switch).
+    tab_targeted: bool,
+    /// Activate the target's tab first.
+    go_to_tab: bool,
+    /// Run `focus-pane-id` on the target before splitting.
+    focus_pane: bool,
+}
+
+fn plan_split(
+    tab_inactive: bool,
+    supports_tab_id: bool,
+    focused_in_tab: Option<u32>,
+    target: Option<u32>,
+) -> SplitPlan {
+    let tab_targeted = tab_inactive && supports_tab_id;
+    SplitPlan {
+        tab_targeted,
+        go_to_tab: !tab_targeted,
+        focus_pane: !tab_targeted || focused_in_tab != target,
+    }
+}
+
 fn new_tab_args(name: &str, cwd: &str, no_focus: bool) -> Vec<String> {
     let mut args: Vec<String> = ["action", "new-tab"].map(String::from).into();
     if no_focus {
@@ -479,7 +499,6 @@ impl ZellijBackend {
         Self {
             session_name: std::env::var("ZELLIJ_SESSION_NAME").ok(),
             caps: OnceLock::new(),
-            background_tabs: Mutex::new(HashMap::new()),
         }
     }
 
@@ -487,7 +506,6 @@ impl ZellijBackend {
         Self {
             session_name: Some(session_name.into()),
             caps: OnceLock::new(),
-            background_tabs: Mutex::new(HashMap::new()),
         }
     }
 
@@ -1095,7 +1113,7 @@ impl Multiplexer for ZellijBackend {
     }
 
     fn requires_focus_for_input(&self) -> bool {
-        true // Zellij's write-chars with --pane-id works, but tab must be active
+        true // Dashboard also jumps to the agent; write-chars --pane-id itself works on inactive tabs
     }
 
     fn should_exit_on_jump(&self) -> bool {
@@ -1255,9 +1273,6 @@ impl Multiplexer for ZellijBackend {
         });
 
         if !params.focus {
-            if let Some(pane) = pane {
-                self.background_tabs.lock().unwrap().insert(tab_id, pane.id);
-            }
             self.restore_active_tab(previous_tab);
         }
 
@@ -1673,36 +1688,40 @@ impl Multiplexer for ZellijBackend {
         let target_tab_id = self.tab_id_for_pane(target_pane_id)?;
         let target_numeric = parse_pane_id(target_pane_id);
 
-        // Tabs created in the background must not be focused. With
+        // A split in an inactive tab must not activate it. With
         // `new-pane --tab-id --no-focus` the split goes to the tab's focused
         // pane without activating the tab. Any other target needs
         // `focus-pane-id`, which activates its tab, so focus is restored after.
-        let background = target_tab_id.and_then(|tab| {
-            let focused = *self.background_tabs.lock().unwrap().get(&tab)?;
-            Some((tab, focused))
+        // Tab activity and the tab's focused pane are read live, never cached.
+        let active_tab = self.active_tab_id();
+        let tab_inactive = target_tab_id.is_some() && active_tab != target_tab_id;
+        let focused_in_tab = target_tab_id.and_then(|tab| {
+            self.list_panes().ok()?.into_iter().find_map(|p| {
+                (!p.is_plugin && p.tab_id == Some(tab) && p.is_focused).then_some(p.id)
+            })
         });
-        let tab_targeted = background.is_some() && self.caps().new_pane_tab_id;
-        let previous_tab = background.and_then(|_| self.active_tab_id());
+        let plan = plan_split(
+            tab_inactive,
+            self.caps().new_pane_tab_id,
+            focused_in_tab,
+            target_numeric,
+        );
+        let previous_tab = if tab_inactive { active_tab } else { None };
 
-        let needs_focus = match background {
-            Some((_, focused)) if tab_targeted => Some(focused) != target_numeric,
-            _ => true,
-        };
-        if (background.is_none() || !tab_targeted)
+        if plan.go_to_tab
             && let Some(tab_id) = target_tab_id
         {
             self.go_to_tab_by_id(tab_id)?;
         }
 
-        if needs_focus && let Err(err) = self.focus_pane_by_id(target_pane_id) {
+        if plan.focus_pane
+            && let Err(err) = self.focus_pane_by_id(target_pane_id)
+        {
             debug!(
                 target_pane_id,
                 error = %err,
                 "split_pane: failed to focus target pane, falling back to zellij's current focus"
             );
-        }
-        if let (Some((tab, _)), Some(target)) = (background, target_numeric) {
-            self.background_tabs.lock().unwrap().insert(tab, target);
         }
 
         let result = self.split_focused_pane(
@@ -1710,15 +1729,9 @@ impl Multiplexer for ZellijBackend {
             cwd,
             command,
             target_tab_id,
-            tab_targeted.then_some(target_tab_id).flatten(),
+            plan.tab_targeted.then_some(target_tab_id).flatten(),
         );
 
-        if let (Some((tab, _)), Ok(new_id), false) = (background, &result, tab_targeted)
-            && let Some(id) = parse_pane_id(new_id)
-        {
-            // Without --no-focus the new pane took focus inside the tab.
-            self.background_tabs.lock().unwrap().insert(tab, id);
-        }
         self.restore_active_tab(previous_tab);
         result
     }
@@ -1800,6 +1813,52 @@ impl Multiplexer for ZellijBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_split_active_tab_focuses_pane_in_place() {
+        let plan = plan_split(false, true, Some(1), Some(1));
+        assert_eq!(
+            plan,
+            SplitPlan {
+                tab_targeted: false,
+                go_to_tab: true,
+                focus_pane: true
+            }
+        );
+    }
+
+    #[test]
+    fn plan_split_inactive_tab_targets_focused_pane_without_focus() {
+        let plan = plan_split(true, true, Some(1), Some(1));
+        assert_eq!(
+            plan,
+            SplitPlan {
+                tab_targeted: true,
+                go_to_tab: false,
+                focus_pane: false
+            }
+        );
+    }
+
+    #[test]
+    fn plan_split_inactive_tab_other_pane_needs_focus() {
+        let plan = plan_split(true, true, Some(1), Some(2));
+        assert!(plan.tab_targeted && !plan.go_to_tab && plan.focus_pane);
+        assert!(plan_split(true, true, None, Some(2)).focus_pane);
+    }
+
+    #[test]
+    fn plan_split_without_tab_id_support_activates_tab() {
+        let plan = plan_split(true, false, Some(1), Some(1));
+        assert_eq!(
+            plan,
+            SplitPlan {
+                tab_targeted: false,
+                go_to_tab: true,
+                focus_pane: true
+            }
+        );
+    }
 
     #[test]
     fn help_lists_flag_matches_whole_flags() {

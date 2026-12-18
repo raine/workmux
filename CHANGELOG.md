@@ -24,7 +24,7 @@ editUrl: https://github.com/raine/workmux/edit/main/CHANGELOG.md
 
 ## Unreleased
 
-- Zellij: `workmux add -b` and `workmux open -b` now open the new tab in the background without switching to it.
+- Zellij: Background tabs no longer steal focus. `workmux add -b`, `workmux open -b`, `background: true` in config, `resurrect`, and worktrees created from the dashboard now open the new tab without switching to it.
 
 ## v0.1.289 (2026-12-18)
 
