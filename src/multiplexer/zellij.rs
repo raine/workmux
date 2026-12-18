@@ -1717,6 +1717,15 @@ impl Multiplexer for ZellijBackend {
         if plan.focus_pane
             && let Err(err) = self.focus_pane_by_id(target_pane_id)
         {
+            if plan.tab_targeted {
+                // `new-pane --tab-id` would split the tab's focused pane, not the target.
+                self.restore_active_tab(previous_tab);
+                return Err(err).with_context(|| {
+                    format!(
+                        "Failed to focus pane {target_pane_id} in background tab before splitting"
+                    )
+                });
+            }
             debug!(
                 target_pane_id,
                 error = %err,
