@@ -34,7 +34,7 @@ pub struct ZellijBackend {
 struct ZellijCaps {
     /// `new-tab --no-focus`
     new_tab_no_focus: bool,
-    /// `new-pane --tab-id` (together with `--no-focus`)
+    /// `new-pane --tab-id` and `--no-focus` (both are required; 0.44.x has only `--tab-id`)
     new_pane_tab_id: bool,
 }
 
@@ -429,6 +429,10 @@ fn zellij_new_pane_direction_args(direction: &SplitDirection) -> &'static [&'sta
 }
 
 /// Whether `--help` output of a zellij action lists `flag`.
+fn new_pane_help_supports_tab_targeting(help: &str) -> bool {
+    help_lists_flag(help, "--tab-id") && help_lists_flag(help, "--no-focus")
+}
+
 fn help_lists_flag(help: &str, flag: &str) -> bool {
     help.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
         .any(|word| word == flag)
@@ -511,16 +515,16 @@ impl ZellijBackend {
 
     fn caps(&self) -> ZellijCaps {
         *self.caps.get_or_init(|| {
-            let supports = |action: &str, flag: &str| {
+            let help = |action: &str| {
                 self.command()
                     .args(&["action", action, "--help"])
                     .run()
-                    .map(|out| help_lists_flag(&String::from_utf8_lossy(&out.stdout), flag))
-                    .unwrap_or(false)
+                    .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+                    .unwrap_or_default()
             };
             ZellijCaps {
-                new_tab_no_focus: supports("new-tab", "--no-focus"),
-                new_pane_tab_id: supports("new-pane", "--tab-id"),
+                new_tab_no_focus: help_lists_flag(&help("new-tab"), "--no-focus"),
+                new_pane_tab_id: new_pane_help_supports_tab_targeting(&help("new-pane")),
             }
         })
     }
@@ -1697,7 +1701,8 @@ impl Multiplexer for ZellijBackend {
         let tab_inactive = target_tab_id.is_some() && active_tab != target_tab_id;
         let focused_in_tab = target_tab_id.and_then(|tab| {
             self.list_panes().ok()?.into_iter().find_map(|p| {
-                (!p.is_plugin && p.tab_id == Some(tab) && p.is_focused).then_some(p.id)
+                (!p.is_plugin && !p.is_floating && p.tab_id == Some(tab) && p.is_focused)
+                    .then_some(p.id)
             })
         });
         let plan = plan_split(
@@ -1867,6 +1872,16 @@ mod tests {
                 focus_pane: true
             }
         );
+    }
+
+    #[test]
+    fn new_pane_probe_requires_both_flags() {
+        let v044 =
+            "      --tab-id <TAB_ID>  Tab to open the pane in\n      --cwd <CWD>  Working dir";
+        assert!(!new_pane_help_supports_tab_targeting(v044));
+        let v045 = format!("{v044}\n      --no-focus  Do not focus the pane");
+        assert!(new_pane_help_supports_tab_targeting(&v045));
+        assert!(!new_pane_help_supports_tab_targeting("      --no-focus"));
     }
 
     #[test]
