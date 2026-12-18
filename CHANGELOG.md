@@ -24,7 +24,7 @@ editUrl: https://github.com/raine/workmux/edit/main/CHANGELOG.md
 
 ## Unreleased
 
-- Zellij: Background tabs no longer steal focus. `workmux add -b`, `workmux open -b`, `auto_name.background: true` (with `--auto-name`), `resurrect`, remote workspace opens, and worktrees created from the dashboard now open the new tab without switching to it.
+- Zellij: Background tabs no longer steal focus. `workmux add -b`, `workmux open -b`, `auto_name.background: true` (with `--auto-name`), `resurrect`, background remote workspace opens, and worktrees created from the dashboard now open the new tab without switching to it.
 - Zellij: `workmux run` no longer switches you to the agent's tab when the agent is in another tab; you stay on your current tab.
 
 ## v0.1.289 (2026-12-18)

@@ -428,7 +428,7 @@ fn zellij_new_pane_direction_args(direction: &SplitDirection) -> &'static [&'sta
     }
 }
 
-/// Whether `--help` output of a zellij action lists `flag`.
+/// Whether workmux left `touched` active and should return to `previous`.
 fn should_restore_tab(active: Option<u32>, previous: u32, touched: u32) -> bool {
     touched != previous && active == Some(touched)
 }
@@ -437,6 +437,7 @@ fn new_pane_help_supports_tab_targeting(help: &str) -> bool {
     help_lists_flag(help, "--tab-id") && help_lists_flag(help, "--no-focus")
 }
 
+/// Whether `--help` output of a zellij action lists `flag`.
 fn help_lists_flag(help: &str, flag: &str) -> bool {
     help.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
         .any(|word| word == flag)
@@ -1717,7 +1718,7 @@ impl Multiplexer for ZellijBackend {
         });
         let plan = plan_split(
             tab_inactive,
-            self.caps().new_pane_tab_id,
+            tab_targetable,
             focused_in_tab,
             target_numeric,
         );
