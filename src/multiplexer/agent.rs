@@ -453,6 +453,18 @@ impl AgentProfile for OmpProfile {
     }
 }
 
+pub struct DevinProfile;
+
+impl AgentProfile for DevinProfile {
+    fn name(&self) -> &'static str {
+        "devin"
+    }
+
+    fn continue_flag(&self) -> Option<&'static str> {
+        Some("--continue")
+    }
+}
+
 pub struct DefaultProfile;
 
 impl AgentProfile for DefaultProfile {
@@ -475,6 +487,7 @@ static PROFILES: &[&dyn AgentProfile] = &[
     &KiroProfile,
     &VibeProfile,
     &GrokProfile,
+    &DevinProfile,
 ];
 
 /// Check if a command matches a known agent profile.
