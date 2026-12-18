@@ -32,6 +32,7 @@ The Zellij backend is new and experimental and requires Zellij 0.44.1 or later. 
 | Agent sidebar        | Yes                  | Yes (experimental)   |
 
 - **Tab ordering**: With the default `window_placement: after_current`, workmux moves the new tab left one position at a time until it sits right after the tab you ran the command from. If a move fails, the tab stays where it is. `rightmost` and `after:N` leave the new tab at the end.
+- **Background tabs**: `--background` (`-b`), `auto_name.background: true` (with `--auto-name`), `resurrect`, background remote workspace opens, and worktrees created from the dashboard create the tab without switching to it, using `new-tab --no-focus` and `new-pane --tab-id --no-focus`. Zellij cannot split an arbitrary pane of an inactive tab, so layouts that split a pane other than the tab's focused one (for example a vertical split of the second pane) briefly activate the new tab and then return to your previous tab. On older Zellij versions without these flags, each step that needs the tab activates it and then returns to your previous tab.
 - **Session isolation**: workmux operates within the current Zellij session. Tabs in other sessions are not affected.
 - **Window mode only**: Session mode (`--session`) is not supported. Use window mode instead.
 - **Pane splits**: Horizontal and vertical splits are 50/50 - percentage-based sizing is not available via the Zellij CLI.
