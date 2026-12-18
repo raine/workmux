@@ -429,6 +429,10 @@ fn zellij_new_pane_direction_args(direction: &SplitDirection) -> &'static [&'sta
 }
 
 /// Whether `--help` output of a zellij action lists `flag`.
+fn should_restore_tab(active: Option<u32>, previous: u32, touched: u32) -> bool {
+    touched != previous && active == Some(touched)
+}
+
 fn new_pane_help_supports_tab_targeting(help: &str) -> bool {
     help_lists_flag(help, "--tab-id") && help_lists_flag(help, "--no-focus")
 }
@@ -537,13 +541,21 @@ impl ZellijBackend {
             .map(|t| t.tab_id)
     }
 
-    /// Best-effort: return focus to `tab_id` if a step stole it.
-    fn restore_active_tab(&self, tab_id: Option<u32>) {
-        let Some(tab_id) = tab_id else { return };
-        if self.active_tab_id() != Some(tab_id)
-            && let Err(e) = self.go_to_tab_by_id(tab_id)
+    /// Best-effort: return focus to `previous` if a step left `touched` (the
+    /// tab workmux just created or split in) active. A tab the user switched
+    /// to meanwhile is left alone.
+    fn restore_active_tab(&self, previous: Option<u32>, touched: u32) {
+        let Some(previous) = previous else { return };
+        if should_restore_tab(self.active_tab_id(), previous, touched)
+            && let Err(e) = self.go_to_tab_by_id(previous)
         {
-            warn!("Zellij: failed to restore focus to tab {tab_id}: {e:#}");
+            warn!("Zellij: failed to restore focus to tab {previous}: {e:#}");
+        }
+    }
+
+    fn restore_after_split(&self, previous: Option<u32>, target_tab: Option<u32>) {
+        if let Some(target_tab) = target_tab {
+            self.restore_active_tab(previous, target_tab);
         }
     }
 
@@ -774,16 +786,6 @@ impl ZellijBackend {
             .run()
             .context("Failed to reapply active Zellij tab layout")?;
         Ok(())
-    }
-
-    fn tab_id_for_pane(&self, pane_id: &str) -> Result<Option<u32>> {
-        let numeric_id =
-            parse_pane_id(pane_id).ok_or_else(|| anyhow!("Invalid pane_id: {}", pane_id))?;
-        Ok(self
-            .list_panes()?
-            .into_iter()
-            .find(|p| p.id == numeric_id && !p.is_plugin)
-            .and_then(|p| p.tab_id))
     }
 
     fn tab_for_pane(&self, pane_id: &str) -> Result<Option<(u32, String)>> {
@@ -1277,7 +1279,7 @@ impl Multiplexer for ZellijBackend {
         });
 
         if !params.focus {
-            self.restore_active_tab(previous_tab);
+            self.restore_active_tab(previous_tab, tab_id);
         }
 
         let pane = pane.ok_or_else(|| anyhow!("No terminal pane found in new tab {}", tab_id))?;
@@ -1689,8 +1691,15 @@ impl Multiplexer for ZellijBackend {
         _percentage: Option<u8>,
         command: Option<&str>,
     ) -> Result<String> {
-        let target_tab_id = self.tab_id_for_pane(target_pane_id)?;
-        let target_numeric = parse_pane_id(target_pane_id);
+        let target_numeric = Some(
+            parse_pane_id(target_pane_id)
+                .ok_or_else(|| anyhow!("Invalid pane_id: {}", target_pane_id))?,
+        );
+        let panes = self.list_panes()?;
+        let target_tab_id = panes
+            .iter()
+            .find(|p| Some(p.id) == target_numeric && !p.is_plugin)
+            .and_then(|p| p.tab_id);
 
         // A split in an inactive tab must not activate it. With
         // `new-pane --tab-id --no-focus` the split goes to the tab's focused
@@ -1699,8 +1708,9 @@ impl Multiplexer for ZellijBackend {
         // Tab activity and the tab's focused pane are read live, never cached.
         let active_tab = self.active_tab_id();
         let tab_inactive = target_tab_id.is_some() && active_tab != target_tab_id;
-        let focused_in_tab = target_tab_id.and_then(|tab| {
-            self.list_panes().ok()?.into_iter().find_map(|p| {
+        let tab_targetable = tab_inactive && self.caps().new_pane_tab_id;
+        let focused_in_tab = target_tab_id.filter(|_| tab_targetable).and_then(|tab| {
+            panes.iter().find_map(|p| {
                 (!p.is_plugin && !p.is_floating && p.tab_id == Some(tab) && p.is_focused)
                     .then_some(p.id)
             })
@@ -1724,7 +1734,7 @@ impl Multiplexer for ZellijBackend {
         {
             if plan.tab_targeted {
                 // `new-pane --tab-id` would split the tab's focused pane, not the target.
-                self.restore_active_tab(previous_tab);
+                self.restore_after_split(previous_tab, target_tab_id);
                 return Err(err).with_context(|| {
                     format!(
                         "Failed to focus pane {target_pane_id} in background tab before splitting"
@@ -1746,7 +1756,7 @@ impl Multiplexer for ZellijBackend {
             plan.tab_targeted.then_some(target_tab_id).flatten(),
         );
 
-        self.restore_active_tab(previous_tab);
+        self.restore_after_split(previous_tab, target_tab_id);
         result
     }
 
@@ -1872,6 +1882,14 @@ mod tests {
                 focus_pane: true
             }
         );
+    }
+
+    #[test]
+    fn should_restore_tab_only_when_touched_tab_is_active() {
+        assert!(should_restore_tab(Some(5), 1, 5));
+        assert!(!should_restore_tab(Some(7), 1, 5));
+        assert!(!should_restore_tab(None, 1, 5));
+        assert!(!should_restore_tab(Some(1), 1, 1));
     }
 
     #[test]

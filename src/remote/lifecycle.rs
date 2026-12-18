@@ -762,7 +762,7 @@ pub(super) fn open_window_after(
             name: &record.window_name,
             cwd,
             after_window: after,
-            focus: true,
+            focus,
         })
         .context("Failed to create window")?
     };
