@@ -851,6 +851,7 @@ fn agent_config_target(agent: &str) -> Option<&'static str> {
     match agent {
         "claude" => Some("/tmp/.claude"),
         "copilot" => Some("/tmp/.copilot"),
+        "devin" => Some("/tmp/.config/devin"),
         "gemini" => Some("/tmp/.gemini"),
         "agy" => Some("/tmp/.gemini/antigravity-cli"),
         "codex" => Some("/home/user/.codex"),
@@ -2757,12 +2758,13 @@ mod tests {
     }
 
     #[test]
-    fn test_build_args_copilot_and_agy_mount_config_dirs() {
+    fn test_build_args_agents_mount_config_dirs() {
         let tmp = tempfile::tempdir().unwrap();
         let config = agent_sandbox_config_with_dir(SandboxRuntime::Docker, tmp.path());
         for (agent, target) in [
             ("copilot", "/tmp/.copilot"),
             ("agy", "/tmp/.gemini/antigravity-cli"),
+            ("devin", "/tmp/.config/devin"),
         ] {
             let args_str = test_build_run_args_for_agent(agent, &config).join(" ");
             assert!(

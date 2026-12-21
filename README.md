@@ -429,7 +429,7 @@ and the dev server spans the bottom.
   flag)
 
 Built-in agents (`claude`, `gemini`, `agy`, `codex`, `copilot`, `opencode`, `kiro-cli`,
-`vibe`, `pi`, `omp`, `grok`) are auto-detected when used as literal commands and receive prompt
+`vibe`, `pi`, `omp`, `grok`, `devin`) are auto-detected when used as literal commands and receive prompt
 injection automatically, without needing the `<agent>` placeholder or a matching
 `agent` config:
 
@@ -935,7 +935,7 @@ done
 When you provide a prompt via `--prompt`, `--prompt-file`, or `--prompt-editor`,
 workmux automatically injects the prompt into panes running the configured agent
 command (e.g., `claude`, `codex`, `copilot`, `opencode`, `gemini`, `agy`, `kiro-cli`, `vibe`,
-`pi`, `omp`, `grok`, or whatever you've set via the `agent` config or `--agent` flag) without
+`pi`, `omp`, `grok`, `devin`, or whatever you've set via the `agent` config or `--agent` flag) without
 requiring any `.workmux.yaml` changes:
 
 - Panes with a command matching the configured agent are automatically started
@@ -2193,6 +2193,7 @@ at-a-glance visibility into what the agent in each window doing.
 | OpenCode     | ✅ Supported                                                                |
 | Codex        | ✅ Supported                                                                |
 | Copilot CLI  | ✅ Supported\*                                                              |
+| Devin CLI    | ✅ Supported\*                                                              |
 | Pi           | ✅ Supported\*                                                              |
 | Oh My Pi    | ✅ Supported                                                                |
 | Gemini CLI   | ✅ Supported                                                                |
@@ -2204,6 +2205,7 @@ at-a-glance visibility into what the agent in each window doing.
 **Notes:**
 
 - **Copilot CLI**: 💬 waiting state requires Copilot CLI 1.0.18 or later
+- **Devin CLI**: No 💬 waiting state
 - **Pi**: No 💬 waiting state
 - **Antigravity CLI (`agy`)**: No 💬 waiting state
 - **Kiro**: Hooks support is messy: requires a custom agent since the default
@@ -2212,8 +2214,9 @@ at-a-glance visibility into what the agent in each window doing.
 ### Setup
 
 Run `workmux setup` to automatically detect Claude Code, Antigravity CLI,
-Copilot CLI, OpenCode, Pi, Oh My Pi, Grok, and other supported agent CLIs, install
-status tracking hooks, and install skills:
+Copilot CLI, Devin CLI, OpenCode, Pi, Oh My Pi, Grok,
+and other supported agent CLIs,
+install status tracking hooks, and install skills:
 
 ```bash
 workmux setup

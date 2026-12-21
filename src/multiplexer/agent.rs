@@ -453,6 +453,34 @@ impl AgentProfile for OmpProfile {
     }
 }
 
+pub struct DevinProfile;
+
+impl AgentProfile for DevinProfile {
+    fn name(&self) -> &'static str {
+        "devin"
+    }
+
+    fn continue_flag(&self) -> Option<&'static str> {
+        Some("--continue")
+    }
+
+    fn skip_permissions_flag(&self) -> Option<&'static str> {
+        Some("--permission-mode dangerous")
+    }
+
+    fn launch_flags(&self) -> &'static [&'static str] {
+        &["--process-model in-process"]
+    }
+
+    fn flag_aliases(&self, flag: &str) -> &'static [&'static str] {
+        match flag {
+            "--permission-mode dangerous" => &["--permission-mode", "--permission-mode="],
+            "--process-model in-process" => &["--process-model", "--process-model="],
+            _ => &[],
+        }
+    }
+}
+
 pub struct DefaultProfile;
 
 impl AgentProfile for DefaultProfile {
@@ -475,6 +503,7 @@ static PROFILES: &[&dyn AgentProfile] = &[
     &KiroProfile,
     &VibeProfile,
     &GrokProfile,
+    &DevinProfile,
 ];
 
 /// Check if a command matches a known agent profile.
@@ -663,7 +692,11 @@ impl AgentCommand {
             && options
                 .windows(tokens.len())
                 .any(|window| window == tokens.as_slice()))
-            || options.iter().any(|arg| aliases.contains(&arg.as_str()));
+            || options.iter().any(|arg| {
+                aliases
+                    .iter()
+                    .any(|alias| arg == alias || (alias.ends_with('=') && arg.starts_with(alias)))
+            });
         if !present {
             tokens.extend(std::mem::take(&mut self.args));
             self.args = tokens;
@@ -672,7 +705,16 @@ impl AgentCommand {
 
     pub fn append_args_fragment(&mut self, fragment: &str) {
         if let Some(args) = shlex::split(fragment) {
-            self.args.extend(args);
+            self.append_options(args);
+        }
+    }
+
+    pub fn append_options(&mut self, args: impl IntoIterator<Item = String>) {
+        match self.args.iter().position(|arg| arg == "--") {
+            Some(index) => {
+                self.args.splice(index..index, args);
+            }
+            None => self.args.extend(args),
         }
     }
 
@@ -985,6 +1027,42 @@ mod tests {
         assert_eq!(
             sandboxed(&ClaudeProfile, "claude --dangerously-skip-permissions"),
             "claude --dangerously-skip-permissions"
+        );
+    }
+
+    #[test]
+    fn devin_permission_mode_defaults_only_in_sandbox() {
+        assert_eq!(
+            launched(&DevinProfile, "devin", false),
+            "devin --process-model in-process"
+        );
+        assert_eq!(
+            launched(&DevinProfile, "devin '--process-model=daemon'", false),
+            "devin '--process-model=daemon'"
+        );
+        assert_eq!(
+            sandboxed(&DevinProfile, "devin"),
+            "devin --permission-mode dangerous --process-model in-process"
+        );
+        for (command, expected) in [
+            (
+                "devin --permission-mode dangerous",
+                "devin --process-model in-process --permission-mode dangerous",
+            ),
+            (
+                "devin --permission-mode auto",
+                "devin --process-model in-process --permission-mode auto",
+            ),
+        ] {
+            assert_eq!(sandboxed(&DevinProfile, command), expected);
+        }
+        assert_eq!(
+            sandboxed(&DevinProfile, "devin --permission-mode=accept-edits"),
+            "devin --process-model in-process '--permission-mode=accept-edits'"
+        );
+        assert_eq!(
+            sandboxed(&DevinProfile, "devin -- --permission-mode=auto"),
+            "devin --permission-mode dangerous --process-model in-process -- '--permission-mode=auto'"
         );
     }
 

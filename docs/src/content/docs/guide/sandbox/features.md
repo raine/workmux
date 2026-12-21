@@ -114,6 +114,7 @@ Both sandbox backends mount agent-specific credential directories from the host.
 | ---------- | ---------------------------- | ------------------------------- | -------------------------------- |
 | `claude`   | `~/.claude/`                 | `/tmp/.claude/`                 | `$HOME/.claude/`                 |
 | `copilot`  | `~/.copilot/`                | `/tmp/.copilot/`                | `$HOME/.copilot/`                |
+| `devin`    | `~/.config/devin/`           | `/tmp/.config/devin/`           | `$HOME/.config/devin/`           |
 | `gemini`   | `~/.gemini/`                 | `/tmp/.gemini/`                 | `$HOME/.gemini/`                 |
 | `agy`      | `~/.gemini/antigravity-cli/` | `/tmp/.gemini/antigravity-cli/` | `$HOME/.gemini/antigravity-cli/` |
 | `codex`    | `~/.codex/`                  | `/home/user/.codex/`            | `$HOME/.codex/`                  |
@@ -149,6 +150,9 @@ sandbox:
 The `{agent}` placeholder is replaced with the active agent name (e.g. `claude`, `gemini`). The directory is auto-created if it doesn't exist.
 
 This is useful when you want different MCP servers, project configs, or settings for sandboxed sessions without affecting your host configuration. `agent_config_dir` is a **global-only** setting.
+
+There is no prebuilt Devin image. Set `sandbox.image` to a custom image with
+Devin installed, or install Devin in the Lima VM.
 
 ## Coordinator agents
 

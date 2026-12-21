@@ -8,6 +8,7 @@ pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod copilot;
+pub mod devin;
 pub mod extension_file;
 pub mod gemini;
 pub mod grok;
@@ -37,6 +38,7 @@ pub enum Agent {
     Claude,
     Codex,
     Copilot,
+    Devin,
     Gemini,
     Grok,
     OpenCode,
@@ -52,6 +54,7 @@ impl Agent {
             Agent::Claude => "Claude Code",
             Agent::Codex => "Codex",
             Agent::Copilot => "Copilot CLI",
+            Agent::Devin => "Devin CLI",
             Agent::Gemini => "Gemini CLI",
             Agent::Grok => "Grok",
             Agent::OpenCode => "OpenCode",
@@ -68,6 +71,7 @@ impl Agent {
             Agent::Claude,
             Agent::Codex,
             Agent::Copilot,
+            Agent::Devin,
             Agent::Gemini,
             Agent::Grok,
             Agent::OpenCode,
@@ -110,6 +114,7 @@ pub(crate) fn print_update_diff(agent: Agent) {
         Agent::Claude => claude::update_preview(),
         Agent::Codex => codex::update_preview(),
         Agent::Copilot => copilot::update_preview(),
+        Agent::Devin => devin::update_preview(),
         Agent::Gemini => gemini::update_preview(),
         Agent::Grok => grok::update_preview(),
         Agent::OpenCode => opencode::update_preview(),
@@ -343,6 +348,18 @@ fn check_all_with_opencode_check(check_opencode: fn() -> Result<StatusCheck>) ->
         });
     }
 
+    if let Some(reason) = devin::detect() {
+        let status = match devin::check() {
+            Ok(s) => s,
+            Err(e) => StatusCheck::Error(e.to_string()),
+        };
+        results.push(AgentCheck {
+            agent: Agent::Devin,
+            reason,
+            status,
+        });
+    }
+
     if let Some(reason) = omp::detect()
         && !(pi_detected.is_some()
             && same_install_target(
@@ -383,6 +400,7 @@ pub fn install(agent: Agent) -> Result<String> {
         Agent::Claude => claude::install(),
         Agent::Codex => codex::install(),
         Agent::Copilot => copilot::install(),
+        Agent::Devin => devin::install(),
         Agent::Gemini => gemini::install(),
         Agent::Grok => grok::install(),
         Agent::OpenCode => opencode::install(),
@@ -399,6 +417,7 @@ pub fn check_in(agent: Agent, dir: &Path) -> Result<StatusCheck> {
     match agent {
         Agent::Claude => claude::check_dir(dir),
         Agent::Codex => codex::check_dir(dir),
+        Agent::Devin => devin::check_dir(dir),
         Agent::Gemini => gemini::check_dir(dir),
         Agent::Pi => pi::check_dir(dir),
         Agent::Omp => omp::check_dir(dir),
@@ -413,6 +432,7 @@ pub fn install_in(agent: Agent, dir: &Path) -> Result<String> {
     match agent {
         Agent::Claude => claude::install_dir(dir),
         Agent::Codex => codex::install_dir(dir),
+        Agent::Devin => devin::install_dir(dir),
         Agent::Gemini => gemini::install_dir(dir),
         Agent::Pi => pi::install_dir(dir),
         Agent::Omp => omp::install_dir(dir),
@@ -429,6 +449,7 @@ pub fn uninstall_one(agent: Agent) -> Result<String> {
         Agent::Claude => claude::uninstall(),
         Agent::Codex => codex::uninstall(),
         Agent::Copilot => copilot::uninstall(),
+        Agent::Devin => devin::uninstall(),
         Agent::Gemini => gemini::uninstall(),
         Agent::Grok => grok::uninstall(),
         Agent::OpenCode => opencode::uninstall(),
@@ -697,6 +718,7 @@ mod tests {
         assert_eq!(Agent::Claude.name(), "Claude Code");
         assert_eq!(Agent::Codex.name(), "Codex");
         assert_eq!(Agent::Copilot.name(), "Copilot CLI");
+        assert_eq!(Agent::Devin.name(), "Devin CLI");
         assert_eq!(Agent::Gemini.name(), "Gemini CLI");
         assert_eq!(Agent::Grok.name(), "Grok");
         assert_eq!(Agent::OpenCode.name(), "OpenCode");
@@ -716,6 +738,7 @@ mod tests {
             serde_json::to_string(&Agent::Copilot).unwrap(),
             "\"copilot\""
         );
+        assert_eq!(serde_json::to_string(&Agent::Devin).unwrap(), "\"devin\"");
         assert_eq!(serde_json::to_string(&Agent::Gemini).unwrap(), "\"gemini\"");
         assert_eq!(serde_json::to_string(&Agent::Grok).unwrap(), "\"grok\"");
         assert_eq!(
@@ -736,6 +759,8 @@ mod tests {
         assert_eq!(agent, Agent::Codex);
         let agent: Agent = serde_json::from_str("\"copilot\"").unwrap();
         assert_eq!(agent, Agent::Copilot);
+        let agent: Agent = serde_json::from_str("\"devin\"").unwrap();
+        assert_eq!(agent, Agent::Devin);
         let agent: Agent = serde_json::from_str("\"gemini\"").unwrap();
         assert_eq!(agent, Agent::Gemini);
         let agent: Agent = serde_json::from_str("\"grok\"").unwrap();

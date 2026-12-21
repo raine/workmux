@@ -226,6 +226,7 @@ Default icons:
 - `vibe` → `V`
 - `copilot` → `CP`
 - `grok` → `GK`
+- `devin` → `D`
 
 Unknown agents render an empty icon.
 

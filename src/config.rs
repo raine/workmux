@@ -2609,6 +2609,7 @@ impl SandboxConfig {
             match agent {
                 "claude" => Some(home.join(".claude")),
                 "copilot" => Some(home.join(".copilot")),
+                "devin" => Some(home.join(".config/devin")),
                 "gemini" => Some(home.join(".gemini")),
                 "agy" => Some(home.join(".gemini/antigravity-cli")),
                 "codex" => Some(home.join(".codex")),
