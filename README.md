@@ -2170,6 +2170,7 @@ at-a-glance visibility into what the agent in each window doing.
 | OpenCode     | ✅ Supported                                                                |
 | Codex        | ✅ Supported                                                                |
 | Copilot CLI  | ✅ Supported\*                                                              |
+| Devin CLI    | ✅ Supported\*                                                              |
 | Pi           | ✅ Supported\*                                                              |
 | Oh My Pi    | ✅ Supported                                                                |
 | Gemini CLI   | ✅ Supported                                                                |
@@ -2181,6 +2182,7 @@ at-a-glance visibility into what the agent in each window doing.
 **Notes:**
 
 - **Copilot CLI**: 💬 waiting state requires Copilot CLI 1.0.18 or later
+- **Devin CLI**: No 💬 waiting state
 - **Pi**: No 💬 waiting state
 - **Antigravity CLI (`agy`)**: No 💬 waiting state
 - **Kiro**: Hooks support is messy: requires a custom agent since the default
@@ -2189,8 +2191,9 @@ at-a-glance visibility into what the agent in each window doing.
 ### Setup
 
 Run `workmux setup` to automatically detect Claude Code, Antigravity CLI,
-Copilot CLI, OpenCode, Pi, Oh My Pi, Grok, and other supported agent CLIs, install
-status tracking hooks, and install skills:
+Copilot CLI, Devin CLI, OpenCode, Pi, Oh My Pi, Grok,
+and other supported agent CLIs,
+install status tracking hooks, and install skills:
 
 ```bash
 workmux setup

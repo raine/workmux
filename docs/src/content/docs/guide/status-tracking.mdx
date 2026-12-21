@@ -28,6 +28,7 @@ doing.
 | OpenCode                | ✅ Supported                                                                |
 | Codex                   | ✅ Supported                                                                |
 | Copilot CLI             | ✅ Supported\*                                                              |
+| Devin CLI               | ✅ Supported\*                                                              |
 | Pi                      | ✅ Supported\*                                                              |
 | Oh My Pi                | ✅ Supported                                                                |
 | Gemini CLI              | ✅ Supported                                                                |
@@ -39,6 +40,7 @@ doing.
 **Notes:**
 
 - **Copilot CLI**: 💬 waiting state requires Copilot CLI 1.0.18 or later
+- **Devin CLI**: No 💬 waiting state
 - **Pi**: No 💬 waiting state
 - **Codex**: Registration occurs when the first turn begins because its session hook is turn-bound
 - **Antigravity CLI (`agy`)**: No 💬 waiting state; registration occurs when agent execution begins
@@ -58,7 +60,7 @@ Run `workmux setup` to automatically detect your agent CLIs and install status t
 workmux setup
 ```
 
-This detects Claude Code, Codex, Copilot CLI, Gemini CLI, Grok, Antigravity CLI, OpenCode, Pi, and Oh My Pi by checking for their executable or configuration directories, then offers to install the appropriate hooks. Agent-specific configuration directory overrides are respected. Workmux also offers updates when an installed integration differs from its bundled version.
+This detects Claude Code, Codex, Copilot CLI, Devin CLI, Gemini CLI, Grok, Antigravity CLI, OpenCode, Pi, and Oh My Pi by checking for their executable or configuration directories, then offers to install the appropriate hooks. Agent-specific configuration directory overrides are respected. Workmux also offers updates when an installed integration differs from its bundled version.
 
 To run setup from a script or a configuration manager without a terminal, add `--yes` (`-y`). It installs and updates everything without prompting, including replacing locally edited bundled skills, and exits non-zero if any installation fails. It combines with `--hooks` and `--skills`:
 
@@ -249,6 +251,10 @@ Copilot CLI 1.0.18 or later is required for the waiting state.
 
 Run `workmux setup` to update older workmux hooks, then start a new Copilot session
 to load the changes.
+
+## Devin CLI setup
+
+Devin CLI 3000.13.4 or later is required. `workmux setup` installs Devin lifecycle hooks under the `hooks` key in `~/.config/devin/config.json` while preserving existing settings, hooks, and comments. Workmux starts Devin with `--process-model in-process` so hooks run inside the pane environment.
 
 ## Customization
 

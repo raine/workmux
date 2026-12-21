@@ -468,9 +468,14 @@ impl AgentProfile for DevinProfile {
         Some("--permission-mode dangerous")
     }
 
+    fn launch_flags(&self) -> &'static [&'static str] {
+        &["--process-model in-process"]
+    }
+
     fn flag_aliases(&self, flag: &str) -> &'static [&'static str] {
         match flag {
             "--permission-mode dangerous" => &["--permission-mode", "--permission-mode="],
+            "--process-model in-process" => &["--process-model", "--process-model="],
             _ => &[],
         }
     }
@@ -1027,24 +1032,37 @@ mod tests {
 
     #[test]
     fn devin_permission_mode_defaults_only_in_sandbox() {
-        assert_eq!(launched(&DevinProfile, "devin", false), "devin");
+        assert_eq!(
+            launched(&DevinProfile, "devin", false),
+            "devin --process-model in-process"
+        );
+        assert_eq!(
+            launched(&DevinProfile, "devin '--process-model=daemon'", false),
+            "devin '--process-model=daemon'"
+        );
         assert_eq!(
             sandboxed(&DevinProfile, "devin"),
-            "devin --permission-mode dangerous"
+            "devin --permission-mode dangerous --process-model in-process"
         );
-        for command in [
-            "devin --permission-mode dangerous",
-            "devin --permission-mode auto",
+        for (command, expected) in [
+            (
+                "devin --permission-mode dangerous",
+                "devin --process-model in-process --permission-mode dangerous",
+            ),
+            (
+                "devin --permission-mode auto",
+                "devin --process-model in-process --permission-mode auto",
+            ),
         ] {
-            assert_eq!(sandboxed(&DevinProfile, command), command);
+            assert_eq!(sandboxed(&DevinProfile, command), expected);
         }
         assert_eq!(
             sandboxed(&DevinProfile, "devin --permission-mode=accept-edits"),
-            "devin '--permission-mode=accept-edits'"
+            "devin --process-model in-process '--permission-mode=accept-edits'"
         );
         assert_eq!(
             sandboxed(&DevinProfile, "devin -- --permission-mode=auto"),
-            "devin --permission-mode dangerous -- '--permission-mode=auto'"
+            "devin --permission-mode dangerous --process-model in-process -- '--permission-mode=auto'"
         );
     }
 
