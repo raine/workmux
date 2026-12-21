@@ -765,7 +765,7 @@ pub trait Multiplexer: Send + Sync {
                                 .flatten();
                             if let Some(resume_args) = resume_args {
                                 session_resumed = true;
-                                selected_agent.command.args.extend(resume_args);
+                                selected_agent.command.append_options(resume_args);
                             } else {
                                 tracing::info!(
                                     agent = selected_agent.kind(),
@@ -782,7 +782,7 @@ pub trait Multiplexer: Send + Sync {
                                 crate::multiplexer::conversation::resolve_forker(agent_name)
                             {
                                 let resume_args = forker.resume_args(session_id, working_dir);
-                                selected_agent.command.args.extend(resume_args);
+                                selected_agent.command.append_options(resume_args);
                             } else {
                                 tracing::warn!(
                                     agent = agent_name,

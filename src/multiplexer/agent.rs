@@ -685,7 +685,16 @@ impl AgentCommand {
 
     pub fn append_args_fragment(&mut self, fragment: &str) {
         if let Some(args) = shlex::split(fragment) {
-            self.args.extend(args);
+            self.append_options(args);
+        }
+    }
+
+    pub fn append_options(&mut self, args: impl IntoIterator<Item = String>) {
+        match self.args.iter().position(|arg| arg == "--") {
+            Some(index) => {
+                self.args.splice(index..index, args);
+            }
+            None => self.args.extend(args),
         }
     }
 

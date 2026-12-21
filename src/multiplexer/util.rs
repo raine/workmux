@@ -171,7 +171,6 @@ pub struct ResolvedCommand {
     prompt_argument: Option<String>,
     posix_shell: bool,
     use_agent_command: bool,
-    apply_agent_prefix: bool,
 }
 
 impl ResolvedCommand {
@@ -179,7 +178,7 @@ impl ResolvedCommand {
         let mut command = if self.use_agent_command {
             self.renderable_command()
         } else {
-            self.render_raw_command()
+            self.base_command.clone()
         };
         if let Some(prompt_argument) = &self.prompt_argument {
             command.push(' ');
@@ -199,21 +198,6 @@ impl ResolvedCommand {
             .as_ref()
             .map(SelectedAgent::shell_command)
             .unwrap_or_else(|| self.base_command.clone())
-    }
-
-    fn render_raw_command(&self) -> String {
-        let Some(agent) = &self.selected_agent else {
-            return self.base_command.clone();
-        };
-        if !self.apply_agent_prefix {
-            return self.base_command.clone();
-        }
-        let mut prefix = agent.command.shell_string();
-        if prefix == self.base_command || !self.base_command.starts_with(&agent.command.program) {
-            return self.base_command.clone();
-        }
-        prefix.push_str(&self.base_command[agent.command.program.len()..]);
-        prefix
     }
 }
 
@@ -288,11 +272,43 @@ pub fn resolve_pane_command_with_config(
         })
     });
     let prompt_injected = prompt_argument.is_some();
-    if let Some(agent) = selected_agent.as_mut()
+    let use_default_subcommand = use_agent_command || apply_agent_prefix;
+    if !use_agent_command
+        && let Some(agent) = selected_agent.as_mut()
+        && let Some(literal) = super::agent::AgentCommand::parse(raw_command)
+        && (literal.shell_string() == raw_command.trim()
+            || raw_command
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b" \t-_/.:=@%+,".contains(&b)))
+    {
+        if apply_agent_prefix {
+            agent.command.args.extend(literal.args);
+        } else {
+            agent.command = literal;
+        }
+        use_agent_command = true;
+    }
+    if use_default_subcommand
+        && let Some(agent) = selected_agent.as_mut()
         && let Some(subcmd) = agent.profile.default_subcommand()
     {
         agent.command.insert_default_subcommand(subcmd);
     }
+
+    let command = if !use_agent_command
+        && apply_agent_prefix
+        && let Some(agent) = selected_agent.as_ref()
+        && let Some(suffix) = command.strip_prefix(&agent.command.program)
+    {
+        let prefix = agent.shell_command();
+        if prefix == command {
+            command
+        } else {
+            prefix + suffix
+        }
+    } else {
+        command
+    };
 
     let mut resolved = ResolvedCommand {
         command: command.clone(),
@@ -302,7 +318,6 @@ pub fn resolve_pane_command_with_config(
         prompt_argument,
         posix_shell: is_posix_shell(shell),
         use_agent_command,
-        apply_agent_prefix,
     };
     resolved.command = resolved.render_command();
     Some(resolved)
@@ -1021,5 +1036,47 @@ mod tests {
             resolved.command,
             " claude -- \"$(cat '/tmp/dir with $(touch pwned)/PROMPT.md')\""
         );
+    }
+
+    #[test]
+    fn literal_agent_commands_keep_explicit_flags() {
+        let config = config_with_agent("claude");
+        for (raw, expected) in [
+            (
+                "claude --model sonnet",
+                "claude --dangerously-skip-permissions --model sonnet --continue",
+            ),
+            (
+                "claude -- 'previous prompt'",
+                "claude --dangerously-skip-permissions --continue -- 'previous prompt'",
+            ),
+            (
+                "codex -- 'previous prompt'",
+                "codex --yolo --dangerously-bypass-hook-trust resume --last -- 'previous prompt'",
+            ),
+            (
+                "claude --model \"$MODEL\" && printf done",
+                "claude --model \"$MODEL\" && printf done",
+            ),
+            (
+                "env FOO=bar claude --model sonnet",
+                "env FOO=bar claude --dangerously-skip-permissions --model sonnet --continue",
+            ),
+        ] {
+            let mut resolved = resolve_pane_command_with_config(
+                Some(raw),
+                true,
+                None,
+                Path::new("/tmp"),
+                &config,
+                None,
+                "/bin/sh",
+            )
+            .unwrap();
+            let agent = resolved.selected_agent.as_mut().unwrap();
+            agent.add_sandbox_flags();
+            super::super::append_continue_flag(agent);
+            assert_eq!(resolved.render_command(), expected);
+        }
     }
 }
