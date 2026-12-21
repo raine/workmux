@@ -37,6 +37,27 @@ backends.</sub></sup>
 [introduction blog post](https://raine.dev/blog/introduction-to-workmux/) for a
 quick overview.
 
+> [!NOTE]
+> *"Build on your terminal setup instead of yet another agentic GUI that won't
+> exist next year."*
+>
+> — me, a few paragraphs below
+>
+> Well, turns out that I've now moved on from tmux after 15 years and I don't
+> use workmux anymore.
+>
+> I've been recently building [Chasm](https://github.com/raine/chasm), a native,
+> GPUI-based coding agent workspace with a built-in terminal multiplexer. It
+> keeps the worktree workflow from workmux, but everything is more streamlined
+> and integrated, since the agents, terminals and worktrees are all managed in
+> one app. It's essentially what workmux would be if I had control over the
+> multiplexer, the terminal and the agent UI.
+>
+> I killed my tmux server on December 11, 2026 and have been using Chasm as my
+> daily driver ever since.
+>
+> [Why I left tmux](https://github.com/raine/chasm#bro-why-leave-tmux-my-tmux-pain-points)
+
 ![workmux screenshot](https://raw.githubusercontent.com/raine/workmux/refs/heads/main/meta/screenshot_20260329_165534.webp)
 
 <a href="https://aventasks.dev/">
