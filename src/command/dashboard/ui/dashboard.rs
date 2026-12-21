@@ -63,27 +63,7 @@ fn render_tab_header(f: &mut Frame, app: &App, area: Rect) {
         rule_style,
     ));
 
-    if app.show_sidebar_tip && (app.marked.is_empty() || area.width >= 84) {
-        let tip_new = Style::default().fg(app.palette.header);
-        let tip_text = Style::default().fg(app.palette.text);
-        let tip_accent = Style::default().fg(app.palette.accent);
-        let tip_line = Line::from(vec![
-            Span::styled("New: ", tip_new),
-            Span::styled("Check out ", tip_text),
-            Span::styled("workmux sidebar ", tip_accent),
-        ]);
-        let tip_width = 32u16;
-        let cols = Layout::horizontal([Constraint::Fill(1), Constraint::Length(tip_width)])
-            .split(Rect::new(area.x, area.y, area.width, 1));
-        f.render_widget(Paragraph::new(Line::from(tabs_spans)), cols[0]);
-        f.render_widget(Paragraph::new(tip_line), cols[1]);
-        f.render_widget(
-            Paragraph::new(rule),
-            Rect::new(area.x, area.y + 1, area.width, 1),
-        );
-    } else {
-        f.render_widget(Paragraph::new(vec![Line::from(tabs_spans), rule]), area);
-    }
+    f.render_widget(Paragraph::new(vec![Line::from(tabs_spans), rule]), area);
 }
 
 /// Render the dashboard view (table + preview + footer).

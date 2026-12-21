@@ -168,8 +168,6 @@ pub struct App {
     worktree_preview_path: Option<PathBuf>,
     /// Temporary status message shown in the footer (auto-clears after timeout)
     pub status_message: Option<(String, std::time::Instant)>,
-    /// Whether to show the "New: workmux sidebar" tip in the tab header
-    pub show_sidebar_tip: bool,
     /// Whether the agents footer may show the remote servers tip; it is
     /// drawn only when the footer has room for it.
     pub show_remote_tip: bool,
@@ -247,9 +245,7 @@ impl App {
         let check_statuses = crate::github::load_check_cache();
         let hide_stale = load_hide_stale();
         let last_pane_id = load_last_pane_id();
-        // One feature tip at a time: the remote tip waits for the sidebar tip.
-        let show_sidebar_tip = crate::tips::should_show_sidebar_tip();
-        let show_remote_tip = !show_sidebar_tip && should_show_remote_tip(mux.as_ref(), &config);
+        let show_remote_tip = should_show_remote_tip(mux.as_ref(), &config);
 
         let mut app = Self {
             terminal_area: Rect::default(),
@@ -323,7 +319,6 @@ impl App {
             worktree_preview: None,
             worktree_preview_path: None,
             status_message: None,
-            show_sidebar_tip,
             show_remote_tip,
             remote_tip_counted: false,
             interrupted_pane_ids: std::collections::HashSet::new(),

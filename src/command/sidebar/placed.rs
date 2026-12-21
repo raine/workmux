@@ -51,7 +51,6 @@ pub(super) fn on_zellij(
         state.width.clone_from(&width);
         state.height.clone_from(&height);
     })?;
-    let _ = std::thread::spawn(crate::tips::mark_sidebar_used);
     ensure_daemon_running(host)?;
     zellij_panes::create_sidebars_in_all_tabs(instance_id, position, true)
 }
@@ -132,7 +131,6 @@ fn on_rex_locked(
             state.height.clone_from(&config.sidebar.height);
         }
     })?;
-    let _ = std::thread::spawn(crate::tips::mark_sidebar_used);
     ensure_daemon_running(&rex.host())?;
     rex_panes::reconcile(rex, observation)?;
     drop(layout_lock);
