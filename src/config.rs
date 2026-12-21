@@ -894,12 +894,43 @@ pub struct WindowConfig {
     pub panes: Option<Vec<PaneConfig>>,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum LogLevel {
+    Off,
+    Error,
+    Warn,
+    Info,
+    Debug,
+    Trace,
+}
+
+/// Read only the host logging preference before tracing or project discovery.
+/// A broken global config must still allow help and config edit to run.
+pub(crate) fn global_log_level() -> Option<LogLevel> {
+    #[derive(Deserialize)]
+    struct Logging {
+        log_level: Option<LogLevel>,
+    }
+
+    let path = global_config_path()?;
+    if !path.is_file() {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    serde_yaml::from_slice::<Logging>(&bytes).ok()?.log_level
+}
+
 /// Configuration for the workmux tool, read from .workmux.yaml
 #[derive(Debug, Deserialize, Serialize, Default, Clone)]
 pub struct Config {
     /// Only the global file can select personal configs. Never export local paths.
     #[serde(default, skip_serializing)]
     pub(crate) projects: BTreeMap<String, String>,
+
+    /// Host logging is global and never travels with workspace config.
+    #[serde(default, skip_serializing)]
+    pub(crate) log_level: Option<LogLevel>,
 
     /// The primary branch to merge into (optional, auto-detected if not set)
     #[serde(default)]
@@ -3711,6 +3742,10 @@ impl Config {
             );
         }
         merged.notifications = self.notifications;
+        if project.log_level.is_some() {
+            tracing::warn!("log_level in project config is ignored; set it in global config");
+        }
+        merged.log_level = self.log_level;
 
         merged
     }
@@ -3936,6 +3971,9 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   working: "🤖"
 #   waiting: "💬"
 #   done: "✅"
+
+# Host logging (global only): off, error, warn, info, debug, trace.
+# log_level: info
 
 # Desktop notifications when an agent needs input or finishes (global only).
 # The agent must stay in the state for delay_seconds first. Default delay: 1
@@ -4266,6 +4304,17 @@ mod tests {
     use super::{DashboardConfig, InputExitKey, RemoteConfig, RemoteIsolation};
     use crate::test_support;
     use tempfile::TempDir;
+
+    #[test]
+    fn log_level_accepts_only_global_levels() {
+        for level in ["off", "error", "warn", "info", "debug", "trace"] {
+            let global: Config = serde_yaml::from_str(&format!("log_level: {level}")).unwrap();
+            let project: Config = serde_yaml::from_str("log_level: debug").unwrap();
+            let expected = global.log_level.unwrap();
+            assert_eq!(global.merge(project).log_level, Some(expected));
+        }
+        assert!(serde_yaml::from_str::<Config>("log_level: workmux=debug").is_err());
+    }
 
     #[test]
     fn default_session_is_none_by_default() {

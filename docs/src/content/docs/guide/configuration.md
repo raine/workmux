@@ -47,7 +47,26 @@ workmux respects the [XDG Base Directory Specification](https://specifications.f
 
 All workmux files live under a `workmux/` subdirectory within these base directories. If you have an existing config at the default location and later set a custom `XDG_CONFIG_HOME`, workmux will fall back to reading from `~/.config/workmux/` if no config exists at the new location.
 
-The host-side log lives at `$XDG_STATE_HOME/workmux/workmux.log` and includes sandbox network-proxy rejections - see [Debugging blocked requests](/guide/sandbox/features/#debugging-blocked-requests).
+## Logging
+
+workmux writes host logs to `$XDG_STATE_HOME/workmux/workmux.log` (default `~/.local/state/workmux/workmux.log`). At 10 MiB it renames the file to `workmux.log.1`, replacing the previous backup. An existing oversized log moves intact to that backup, so it can exceed 10 MiB until the next rotation.
+
+Set `log_level` in your global `~/.config/workmux/config.yaml` to control logging across all projects, including commands run by widgets. Project settings are ignored.
+
+```yaml
+log_level: warn
+```
+
+Choose `off`, `error`, `warn`, `info` (default), `debug`, or `trace`. Use `debug` to see command starts, successful exits, and stale pane observations. Deferred worktree cleanup failures are always recorded, even with logging off.
+
+A valid `RUST_LOG` filter overrides the global setting for that process. For example, a status bar can keep warnings and errors or silence routine logging entirely.
+
+```bash
+RUST_LOG=warn workmux status --all --json
+RUST_LOG=off workmux status --all --json
+```
+
+For sandbox network-proxy rejections, see [Debugging blocked requests](/guide/sandbox/features/#debugging-blocked-requests).
 
 ## Global configuration example
 

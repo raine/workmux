@@ -1607,6 +1607,12 @@ def test_deferred_metadata_lock_failure_is_scheduled_and_durably_logged(
     lock_path = mux_repo_path / ".git" / "config.lock"
     lock_path.write_text("locked")
     log_path = Path(env.env["XDG_STATE_HOME"]) / "workmux" / "workmux.log"
+    # Deferred failures must survive both filtering and rotation.
+    config = env.home_path / ".config/workmux/config.yaml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("log_level: off\n")
+    with log_path.open("ab") as log:
+        log.truncate(10 * 1024 * 1024)
 
     run_workmux_remove(
         env,
@@ -1635,6 +1641,7 @@ def test_deferred_metadata_lock_failure_is_scheduled_and_durably_logged(
         in log_path.read_text(),
         timeout=10.0,
     )
+    assert log_path.with_name("workmux.log.1").stat().st_size == 10 * 1024 * 1024
     metadata = env.run_command(
         [
             "git",

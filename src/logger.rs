@@ -1,57 +1,58 @@
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use tracing_appender::non_blocking::{NonBlockingBuilder, WorkerGuard};
-use tracing_appender::rolling;
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{EnvFilter, fmt};
 
+use crate::config::{LogLevel, global_log_level};
 use crate::sandbox::guest::is_sandbox_guest;
 
 // Bound the eagerly allocated queue while retaining room for log bursts.
 // A full queue drops new logs rather than blocking the caller.
 const LOG_BUFFERED_LINES_LIMIT: usize = 4096;
 
-static INIT: OnceLock<()> = OnceLock::new();
-static GUARD: OnceLock<WorkerGuard> = OnceLock::new();
+const MAX_LOG_BYTES: u64 = 10 * 1024 * 1024;
 
-pub fn init() -> Result<()> {
-    if INIT.get().is_some() {
-        return Ok(());
-    }
+fn log_filter() -> EnvFilter {
+    EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        EnvFilter::new(match global_log_level().unwrap_or(LogLevel::Info) {
+            LogLevel::Off => "off",
+            LogLevel::Error => "error",
+            LogLevel::Warn => "warn",
+            LogLevel::Info => "info",
+            LogLevel::Debug => "debug",
+            LogLevel::Trace => "trace",
+        })
+    })
+}
 
+pub fn init() -> Result<Option<WorkerGuard>> {
     // Skip file logging in sandbox guests - they're thin RPC clients and the
     // host supervisor handles all real logging. Also avoids needing to create
     // ~/.local/state/ in containers.
     if is_sandbox_guest() {
-        let _ = INIT.set(());
-        return Ok(());
+        return Ok(None);
     }
 
-    init_inner()?;
-    let _ = INIT.set(());
-    Ok(())
-}
-
-fn init_inner() -> Result<()> {
-    let log_path = determine_log_path()?;
-    if let Some(parent) = log_path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("Failed to create log directory at {}", parent.display()))?;
+    let env_filter = log_filter();
+    if env_filter.max_level_hint() == Some(tracing::level_filters::LevelFilter::OFF) {
+        return Ok(None);
     }
-
-    let (directory, file_name) = split_path(&log_path)?;
-    let file_appender = rolling::never(directory, file_name);
+    let Ok(log) = LogFile::host() else {
+        return Ok(None);
+    };
+    // Even quiet invocations retire an oversized log. Never wait for another writer here.
+    if fs::symlink_metadata(&log.0).is_ok_and(|m| m.len() >= MAX_LOG_BYTES) {
+        let _ = log.append(&[], false);
+    }
     let (non_blocking, guard) = NonBlockingBuilder::default()
         .buffered_lines_limit(LOG_BUFFERED_LINES_LIMIT)
         .lossy(true)
-        .finish(file_appender);
-    let _ = GUARD.set(guard);
-
-    let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+        .finish(log);
 
     tracing_subscriber::registry()
         .with(env_filter)
@@ -64,7 +65,84 @@ fn init_inner() -> Result<()> {
         .try_init()
         .context("Failed to initialize tracing subscriber")?;
 
-    Ok(())
+    Ok(Some(guard))
+}
+
+struct LogFile(PathBuf);
+
+impl LogFile {
+    fn host() -> io::Result<Self> {
+        let dir = crate::xdg::state_dir().map_err(io::Error::other)?;
+        fs::create_dir_all(&dir)?;
+        Ok(Self(dir.join("workmux.log")))
+    }
+
+    fn open(path: &Path) -> io::Result<File> {
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.nlink() != 1 {
+            return Err(io::Error::other("expected an unshared regular log file"));
+        }
+        Ok(file)
+    }
+
+    // The lock must survive replacement of the active log. Startup never waits,
+    // and writers can still append if a stalled process holds the lock.
+    fn rotation_lock(&self, retries: usize) -> Option<File> {
+        let lock = Self::open(&self.0.with_file_name("workmux.log.lock")).ok()?;
+        for attempt in 0..=retries {
+            match lock.try_lock() {
+                Ok(()) => return Some(lock),
+                Err(fs::TryLockError::WouldBlock) if attempt < retries => {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+
+    fn append(&self, bytes: &[u8], durable: bool) -> io::Result<()> {
+        let lock = self.rotation_lock(if bytes.is_empty() { 0 } else { 10 });
+        if lock.is_none() && bytes.is_empty() {
+            return Ok(());
+        }
+        // Reopen for every record to follow rotations performed by other writers.
+        let mut file = Self::open(&self.0)?;
+        if lock.is_some() {
+            let size = file.metadata()?.len();
+            if size > 0
+                && (size >= MAX_LOG_BYTES
+                    || size.saturating_add(bytes.len() as u64) > MAX_LOG_BYTES)
+                && fs::rename(&self.0, self.0.with_file_name("workmux.log.1")).is_ok()
+            {
+                // If creating the new log fails, the old handle can still
+                // preserve the record in the backup.
+                file = Self::open(&self.0).unwrap_or(file);
+            }
+        }
+        file.write_all(bytes)?;
+        if durable {
+            file.sync_data()?;
+        }
+        Ok(())
+    }
+}
+
+impl Write for LogFile {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.append(buf, false)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 pub fn record_deferred_cleanup_failure(
@@ -72,22 +150,13 @@ pub fn record_deferred_cleanup_failure(
     worktree_path: &Path,
     error: &anyhow::Error,
 ) -> Result<()> {
-    let log_path = determine_log_path()?;
-    if let Some(parent) = log_path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("Failed to create log directory at {}", parent.display()))?;
-    }
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs();
     let cause = format!("{error:#}").replace(['\r', '\n'], " ");
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)
-        .with_context(|| format!("Failed to open log file at {}", log_path.display()))?;
-    write_deferred_cleanup_record(&mut file, timestamp, handle, worktree_path, &cause)?;
-    file.sync_data()?;
+    let mut record = Vec::new();
+    write_deferred_cleanup_record(&mut record, timestamp, handle, worktree_path, &cause)?;
+    LogFile::host()?.append(&record, true)?;
     Ok(())
 }
 
@@ -106,32 +175,49 @@ fn write_deferred_cleanup_record(
     writer.write_all(record.as_bytes())
 }
 
-fn determine_log_path() -> Result<PathBuf> {
-    if let Ok(state_dir) = crate::xdg::state_dir() {
-        return Ok(state_dir.join("workmux.log"));
-    }
-
-    // Fallback to current directory if home cannot be determined
-    Ok(std::env::current_dir()?.join("workmux.log"))
-}
-
-fn split_path(path: &Path) -> Result<(PathBuf, &str)> {
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| anyhow!("Invalid log file name"))?;
-
-    let dir = path
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
-
-    Ok((dir, file_name))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writers_follow_each_other_across_rotations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workmux.log");
+        let previous = dir.path().join("workmux.log.1");
+        let mut writer = LogFile(path.clone());
+        writer.write_all(b"first").unwrap();
+        for marker in [b"second", b"third!"] {
+            LogFile::open(&path)
+                .unwrap()
+                .set_len(MAX_LOG_BYTES - 1)
+                .unwrap();
+            LogFile(path.clone()).append(marker, true).unwrap();
+            writer.write_all(b" continued").unwrap();
+            assert_eq!(
+                fs::read(&path).unwrap(),
+                [marker.as_slice(), b" continued"].concat()
+            );
+            assert_eq!(previous.metadata().unwrap().len(), MAX_LOG_BYTES - 1);
+        }
+        assert!(!dir.path().join("workmux.log.2").exists());
+    }
+
+    #[test]
+    fn failed_rotation_preserves_append_and_rejects_symlink_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workmux.log");
+        fs::create_dir(dir.path().join("workmux.log.1")).unwrap();
+        File::create(&path).unwrap().set_len(MAX_LOG_BYTES).unwrap();
+        let log = LogFile(path.clone());
+        log.append(b"error", true).unwrap();
+        assert_eq!(path.metadata().unwrap().len(), MAX_LOG_BYTES + 5);
+        fs::remove_file(&path).unwrap();
+        let target = dir.path().join("target");
+        fs::write(&target, b"private").unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(log.append(b"error", true).is_err());
+        assert_eq!(fs::read(target).unwrap(), b"private");
+    }
 
     #[derive(Default)]
     struct RecordingWriter {
