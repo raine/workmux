@@ -16,6 +16,23 @@ pub enum Forge {
     Gitlab,
 }
 
+impl Forge {
+    pub fn infer(origin: Option<&str>) -> Self {
+        match origin.and_then(|url| crate::gitlab::Repository::parse(url).ok()) {
+            Some(repo) if repo.host == "gitlab.com" => Self::Gitlab,
+            _ => Self::Github,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ReviewState {
+    Open,
+    Draft,
+    Merged,
+    Closed,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct CheckoutRef {
     pub number: u32,
@@ -56,14 +73,9 @@ impl PrReference {
                 "--forge conflicts with the provider in the --pr URL"
             ));
         }
-        let forge = explicit.or(self.forge).unwrap_or_else(|| {
-            git::get_remote_url("origin")
-                .ok()
-                .and_then(|url| crate::gitlab::Repository::parse(&url).ok())
-                .filter(|repo| repo.host.eq_ignore_ascii_case("gitlab.com"))
-                .map(|_| Forge::Gitlab)
-                .unwrap_or(Forge::Github)
-        });
+        let forge = explicit
+            .or(self.forge)
+            .unwrap_or_else(|| Forge::infer(git::get_remote_url("origin").ok().as_deref()));
         match forge {
             Forge::Gitlab => {
                 crate::gitlab::resolve(self.number(), self.repository.as_ref(), branch, dry_run)

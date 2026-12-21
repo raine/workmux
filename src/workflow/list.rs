@@ -6,7 +6,7 @@ use crate::config::MuxMode;
 use crate::multiplexer::{Multiplexer, util};
 use crate::state::StateStore;
 use crate::util::{canon_or_self, owning_worktree};
-use crate::{config, git, github, spinner};
+use crate::{config, git};
 
 use super::types::{AgentStatusSummary, WorktreeInfo};
 
@@ -50,21 +50,10 @@ fn filter_worktrees(
         .collect()
 }
 
-/// List all worktrees with their status
-pub fn list(
-    config: &config::Config,
-    mux: &dyn Multiplexer,
-    fetch_pr_status: bool,
-    filter: &[String],
-) -> Result<Vec<WorktreeInfo>> {
-    list_in(config, mux, fetch_pr_status, filter, None)
-}
-
 /// List all worktrees with their status, optionally for a specific repo path
 pub fn list_in(
     config: &config::Config,
     mux: &dyn Multiplexer,
-    fetch_pr_status: bool,
     filter: &[String],
     repo: Option<&Path>,
 ) -> Result<Vec<WorktreeInfo>> {
@@ -115,15 +104,6 @@ pub fn list_in(
         .as_deref()
         .and_then(|base| git::get_unmerged_branches_in(repo, base).ok())
         .unwrap_or_default(); // Use an empty set on failure
-
-    // Batch fetch all PRs if requested (single API call)
-    let pr_map = if fetch_pr_status {
-        spinner::with_spinner("Fetching PR status", || {
-            Ok(github::list_prs_in(repo).unwrap_or_default())
-        })?
-    } else {
-        std::collections::HashMap::new()
-    };
 
     // Load reconciled agent states (only if multiplexer is running)
     let agent_panes = if mux_running {
@@ -224,9 +204,6 @@ pub fn list_in(
                 false
             };
 
-            // Lookup PR info from batch fetch
-            let pr_info = pr_map.get(&branch).cloned();
-
             // Match agents to this worktree by comparing canonicalized paths.
             // An agent's workdir should be within the worktree directory.
             let canon_wt_path = canon_or_self(&path);
@@ -261,7 +238,7 @@ pub fn list_in(
                 mode,
                 has_mux_window,
                 has_unmerged,
-                pr_info,
+                pr_info: None,
                 agent_status,
                 created_at,
                 base_branch,

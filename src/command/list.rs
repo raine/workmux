@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
@@ -8,8 +8,9 @@ use crate::config::MuxMode;
 use crate::multiplexer::{AgentStatus, EndReason, create_backend, detect_backend};
 use crate::remote::cache::{self, Homecoming, WorkspaceRecord, WorkspaceState};
 use crate::util::format_compact_age;
+use crate::workflow::pr::{Forge, ReviewState};
 use crate::workflow::types::AgentStatusSummary;
-use crate::{git, nerdfont, workflow};
+use crate::{git, github, gitlab, nerdfont, spinner, workflow};
 use anyhow::Result;
 use pathdiff::diff_paths;
 use serde::Serialize;
@@ -59,21 +60,65 @@ impl Tabled for WorktreeRow {
     }
 }
 
-fn format_pr_status(pr_info: Option<crate::github::PrSummary>) -> String {
-    pr_info
-        .map(|pr| {
-            let icons = nerdfont::pr_icons();
-            // GitHub-style colors: green for open, gray for draft, purple for merged, red for closed
-            let (icon, color) = match pr.state.as_str() {
-                "OPEN" if pr.is_draft => (icons.draft, "\x1b[90m"), // gray
-                "OPEN" => (icons.open, "\x1b[32m"),                 // green
-                "MERGED" => (icons.merged, "\x1b[35m"),             // purple/magenta
-                "CLOSED" => (icons.closed, "\x1b[31m"),             // red
-                _ => (icons.open, "\x1b[32m"),
+fn review_statuses(
+    repo: Option<&Path>,
+    forge: Option<Forge>,
+    worktrees: &[workflow::types::WorktreeInfo],
+    project: &str,
+) -> HashMap<String, String> {
+    let origin = git::get_remote_url_in("origin", repo).ok();
+    let forge = forge.unwrap_or_else(|| Forge::infer(origin.as_deref()));
+    let (prefix, statuses) = match forge {
+        Forge::Github => {
+            let prs = spinner::with_spinner("Fetching PR status", || github::list_prs_in(repo))
+                .unwrap_or_default();
+            let statuses = prs
+                .into_iter()
+                .map(|(branch, pr)| {
+                    let state = match pr.state.as_str() {
+                        "OPEN" if pr.is_draft => ReviewState::Draft,
+                        "MERGED" => ReviewState::Merged,
+                        "CLOSED" => ReviewState::Closed,
+                        _ => ReviewState::Open,
+                    };
+                    (branch, (pr.number, state))
+                })
+                .collect();
+            ('#', statuses)
+        }
+        Forge::Gitlab => {
+            let Some(origin) = origin else {
+                eprintln!("warning: no origin for GitLab MR lookup in {project}");
+                return HashMap::new();
             };
-            format!("#{} {}{}\x1b[0m", pr.number, color, icon)
+            let branches = worktrees.iter().map(|wt| wt.branch.as_str());
+            let result = spinner::with_spinner("Fetching MR status", || {
+                gitlab::list_mrs_in(repo, &origin, branches)
+            });
+            let Ok(list) = result else {
+                // glab stderr can contain private remote URLs.
+                eprintln!("warning: GitLab MR lookup failed for {project}");
+                return HashMap::new();
+            };
+            if list.incomplete {
+                eprintln!("warning: incomplete GitLab MR results for {project}");
+            }
+            ('!', list.statuses)
+        }
+    };
+    let icons = nerdfont::pr_icons();
+    statuses
+        .into_iter()
+        .map(|(branch, (number, state))| {
+            let (icon, color) = match state {
+                ReviewState::Draft => (icons.draft, "\x1b[90m"),
+                ReviewState::Open => (icons.open, "\x1b[32m"),
+                ReviewState::Merged => (icons.merged, "\x1b[35m"),
+                ReviewState::Closed => (icons.closed, "\x1b[31m"),
+            };
+            (branch, format!("{prefix}{number} {color}{icon}\x1b[0m"))
         })
-        .unwrap_or_else(|| "-".to_string())
+        .collect()
 }
 
 /// Format a single agent status as either an icon (TTY) or text label (piped).
@@ -223,6 +268,7 @@ struct ProjectWorktree {
     project: String,
     project_path: PathBuf,
     worktree: workflow::types::WorktreeInfo,
+    pr_status: String,
 }
 
 fn project_name(root: &Path) -> String {
@@ -241,49 +287,57 @@ fn discover_project_roots(mux: &dyn crate::multiplexer::Multiplexer) -> Result<V
     Ok(roots.into_iter().collect())
 }
 
-fn list_project(
-    root: &Path,
-    mux: &dyn crate::multiplexer::Multiplexer,
+pub fn run(
     show_pr: bool,
+    forge: Option<Forge>,
+    json: bool,
+    all: bool,
     filter: &[String],
-) -> Result<Vec<ProjectWorktree>> {
-    let (config, _) = config::Config::load_with_location_from(root, None)?;
-    let project = project_name(root);
-    let worktrees = workflow::list_in(&config, mux, show_pr, filter, Some(root))?;
-    Ok(worktrees
-        .into_iter()
-        .map(|worktree| ProjectWorktree {
-            project: project.clone(),
-            project_path: root.to_path_buf(),
-            worktree,
-        })
-        .collect())
-}
-
-pub fn run(show_pr: bool, json: bool, all: bool, filter: &[String]) -> Result<()> {
+) -> Result<()> {
     let display_config = config::Config::load(None)?;
     let mux = create_backend(detect_backend());
     let mut worktrees = Vec::new();
-    let remotes;
-    if all {
-        for root in discover_project_roots(mux.as_ref())? {
-            worktrees.extend(list_project(&root, mux.as_ref(), show_pr && !json, filter)?);
-        }
-        remotes = remote_records(&display_config, None, filter);
+    let roots = if all {
+        discover_project_roots(mux.as_ref())?
     } else {
-        let root = git::get_main_worktree_root()?;
-        remotes = remote_records(&display_config, Some(&root), filter);
-        let project = project_name(&root);
-        worktrees.extend(
-            workflow::list(&display_config, mux.as_ref(), show_pr && !json, filter)?
-                .into_iter()
-                .map(|worktree| ProjectWorktree {
-                    project: project.clone(),
-                    project_path: root.clone(),
-                    worktree,
-                }),
-        );
+        vec![git::get_main_worktree_root()?]
+    };
+    for root in &roots {
+        let repo = all.then_some(root.as_path());
+        let project_config;
+        let config = if all {
+            project_config = config::Config::load_with_location_from(root, None)?.0;
+            &project_config
+        } else {
+            &display_config
+        };
+        let rows = workflow::list_in(config, mux.as_ref(), filter, repo)?;
+        if rows.is_empty() {
+            continue;
+        }
+        let project = project_name(root);
+        let statuses = if show_pr && !json {
+            review_statuses(repo, forge, &rows, &project)
+        } else {
+            HashMap::new()
+        };
+        worktrees.extend(rows.into_iter().map(|worktree| {
+            ProjectWorktree {
+                project: project.clone(),
+                project_path: root.clone(),
+                pr_status: statuses
+                    .get(&worktree.branch)
+                    .cloned()
+                    .unwrap_or_else(|| "-".into()),
+                worktree,
+            }
+        }));
     }
+    let remotes = remote_records(
+        &display_config,
+        if all { None } else { Some(&roots[0]) },
+        filter,
+    );
 
     let remote_open = |record: &WorkspaceRecord| {
         crate::remote::lifecycle::window_target(mux.as_ref(), record)
@@ -379,7 +433,7 @@ pub fn run(show_pr: bool, json: bool, all: bool, filter: &[String]) -> Result<()
                 project: entry.project,
                 branch: wt.branch,
                 age,
-                pr_status: format_pr_status(wt.pr_info),
+                pr_status: entry.pr_status,
                 agent_status: format_agent_status(
                     wt.agent_status.as_ref(),
                     &display_config,

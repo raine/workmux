@@ -275,10 +275,8 @@ impl App {
             }
             let _reset = ResetFlag(is_fetching);
 
-            // fetch_pr_status=false: the dashboard fetches PR status separately,
-            // and workflow::list's spinner would corrupt the TUI output
             if let Ok(worktrees) =
-                workflow::list_in(&config, mux.as_ref(), false, &[], repo_override.as_deref())
+                workflow::list_in(&config, mux.as_ref(), &[], repo_override.as_deref())
             {
                 let _ = tx.send(AppEvent::WorktreeList(worktrees));
             }
@@ -309,7 +307,6 @@ impl App {
         self.worktrees = self.all_worktrees.clone();
 
         // Merge PR data from dashboard's own PR fetching into worktrees
-        // (workflow::list is called with fetch_pr_status=false to avoid spinner)
         merge_worktree_prs(&mut self.worktrees, &self.pr_statuses);
 
         self.marked.retain(|target| {
