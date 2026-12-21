@@ -123,7 +123,17 @@ def test_status_json_does_not_delete_stale_state(
     state["pane_pid"] += 1
     state_file.write_text(json.dumps(state))
 
-    result = run_workmux_command(env, workmux_exe_path, mux_repo_path, "status --json")
+    log = Path(env.env["XDG_STATE_HOME"]) / "workmux" / "workmux.log"
+    log.write_text("")
+    result = run_workmux_command(
+        env,
+        workmux_exe_path,
+        mux_repo_path,
+        "status --all --json",
+        pre_run_env={"RUST_LOG": "info"},
+    )
+    assert "reconcile: pane PID changed" not in log.read_text()
+    assert "workmux start" not in log.read_text()
     parsed = json.loads(result.stdout)
 
     assert parsed["state_files_matching_context"] == 1

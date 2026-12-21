@@ -101,6 +101,24 @@ impl App {
                     handle,
                 });
             }
+            AppEvent::BatchComplete(removed, failure) => {
+                self.sweep_progress = None;
+                for path in &removed {
+                    self.removals.finish(path, true);
+                }
+                self.all_worktrees.retain(|wt| !removed.contains(&wt.path));
+                self.apply_worktree_filters();
+                let count = removed.len();
+                let message = match failure {
+                    Some(reason) => format!("Completed {count}. Stopped at {reason}"),
+                    None => format!(
+                        "Removed {count} worktree{}",
+                        if count == 1 { "" } else { "s" }
+                    ),
+                };
+                self.status_message = Some((message, std::time::Instant::now()));
+                self.trigger_worktree_refetch();
+            }
             AppEvent::SweepComplete(result) => {
                 self.sweep_progress = None;
                 match result {

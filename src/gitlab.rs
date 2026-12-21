@@ -2,10 +2,12 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
+use std::collections::HashMap;
+use std::path::Path;
 use std::process::Command;
 
 use crate::git;
-use crate::workflow::pr::{CheckoutRef, Forge, PrCheckoutResult};
+use crate::workflow::pr::{CheckoutRef, Forge, PrCheckoutResult, ReviewState};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Repository {
@@ -162,6 +164,265 @@ fn configure_glab_env(command: &mut Command) {
         .env("GLAB_ENABLE_CI_AUTOLOGIN", "false")
         .env("GLAB_NO_PROMPT", "1")
         .env("PROMPT_DISABLED", "1");
+}
+
+fn remote_project(repo: Option<&Path>, remote: &str) -> Result<String> {
+    let project = Repository::parse(&git::get_remote_url_in(remote, repo)?)?;
+    Ok(format!("{}/{}", project.host, project.path))
+}
+
+/// Keep project identities across branch and remote renames without storing
+/// credentials. Neither project paths nor host names contain '!' or spaces.
+pub fn record_checkout(repo: &Path, branch: &str, number: u32, remote_branch: &str) -> Result<()> {
+    let origin = remote_project(Some(repo), "origin")?;
+    let remote = git::parse_remote_branch_spec(remote_branch)?.remote;
+    let source = if remote == "origin" {
+        origin.clone()
+    } else {
+        remote_project(Some(repo), &remote)?
+    };
+    let status = git::unattended_git(Some(repo))?
+        .args([
+            "config",
+            "--local",
+            &format!("branch.{branch}.workmux-gitlab-mr"),
+            &format!("{origin}!{number} {source}"),
+        ])
+        .status()?;
+    if !status.success() {
+        bail!("Cannot record GitLab merge request");
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct ListedMr {
+    iid: u32,
+    source_branch: String,
+    source_project_id: Option<u64>,
+    target_project_id: u64,
+    state: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    work_in_progress: bool,
+}
+
+impl ListedMr {
+    fn status(&self) -> Option<(u32, ReviewState)> {
+        let state = match self.state.as_str() {
+            "opened" if self.draft || self.work_in_progress => ReviewState::Draft,
+            "opened" => ReviewState::Open,
+            "merged" => ReviewState::Merged,
+            "closed" => ReviewState::Closed,
+            _ => return None,
+        };
+        Some((self.iid, state))
+    }
+}
+
+#[derive(Default)]
+struct BranchInfo {
+    review: Option<String>,
+    remote: Option<String>,
+    merge: Option<String>,
+}
+
+impl BranchInfo {
+    fn load(repo: Option<&Path>) -> Result<HashMap<String, Self>> {
+        let output = git::unattended_git(repo)?
+            .args([
+                "config",
+                "--local",
+                "-z",
+                "--get-regexp",
+                r"^branch\..*\.(workmux-gitlab-mr|remote|merge)$",
+            ])
+            .output()?;
+        if !output.status.success() && output.status.code() != Some(1) {
+            bail!("Cannot read GitLab branch metadata");
+        }
+        let mut branches = HashMap::<String, Self>::new();
+        for entry in String::from_utf8_lossy(&output.stdout).split_terminator('\0') {
+            let Some((key, value)) = entry.split_once('\n') else {
+                continue;
+            };
+            let Some((branch, field)) =
+                key.strip_prefix("branch.").and_then(|k| k.rsplit_once('.'))
+            else {
+                continue;
+            };
+            let info = branches.entry(branch.into()).or_default();
+            match field {
+                "workmux-gitlab-mr" => info.review = Some(value.into()),
+                "remote" => info.remote = Some(value.into()),
+                "merge" => info.merge = Some(value.into()),
+                _ => {}
+            }
+        }
+        Ok(branches)
+    }
+
+    fn find(
+        &self,
+        branch: &str,
+        repo: Option<&Path>,
+        project: &str,
+        default_branch: Option<&str>,
+        mrs: &[ListedMr],
+        mut fork_id: impl FnMut(&str) -> Option<u64>,
+    ) -> Option<(u32, ReviewState)> {
+        let upstream = match self.merge.as_deref() {
+            Some(name) => Some(name.strip_prefix("refs/heads/")?),
+            None => None,
+        };
+        if let Some(review) = &self.review {
+            let (target, source) = review.split_once(' ')?;
+            let (path, number) = target.rsplit_once('!')?;
+            if !path.eq_ignore_ascii_case(project) {
+                return None;
+            }
+            let iid = number.parse::<u32>().ok()?;
+            let mr = mrs.iter().find(|mr| mr.iid == iid)?;
+            if upstream.is_some_and(|name| name != mr.source_branch) {
+                return None;
+            }
+            if let Some(remote) = &self.remote {
+                let current = if remote == "origin" {
+                    project.to_owned()
+                } else {
+                    remote_project(repo, remote).ok()?
+                };
+                if !current.eq_ignore_ascii_case(source) {
+                    return None;
+                }
+            }
+            return mr.status();
+        }
+
+        // A branch created from origin/main often tracks its base until first push.
+        let (source, fork) = match self.remote.as_deref() {
+            None | Some("origin") => (
+                upstream
+                    .filter(|name| default_branch.is_some_and(|base| *name != base))
+                    .unwrap_or(branch),
+                None,
+            ),
+            Some(remote) => {
+                let name = upstream?;
+                if !mrs.iter().any(|mr| mr.source_branch == name) {
+                    return None;
+                }
+                (name, Some(fork_id(remote)?))
+            }
+        };
+        mrs.iter()
+            .filter(|mr| {
+                mr.source_branch == source
+                    && mr.target_project_id > 0
+                    && mr.source_project_id == Some(fork.unwrap_or(mr.target_project_id))
+            })
+            .filter_map(ListedMr::status)
+            .max_by_key(|(iid, state)| {
+                (
+                    matches!(state, ReviewState::Open | ReviewState::Draft),
+                    *iid,
+                )
+            })
+    }
+}
+
+/// A remote name can be arbitrary, including a misleading gitlab-<id>.
+/// Only ask the origin host about projects on that same host.
+fn fork_project_id(
+    glab: &GlabContext,
+    origin: &Repository,
+    repo: Option<&Path>,
+    remote: &str,
+) -> Option<u64> {
+    #[derive(Deserialize)]
+    struct ProjectId {
+        id: u64,
+    }
+    let url = git::get_remote_url_in(remote, repo).ok()?;
+    let fork = Repository::parse(&url).ok()?;
+    if fork.host != origin.host {
+        return None;
+    }
+    let endpoint = format!("projects/{}", fork.path.replace('/', "%2F"));
+    let project: ProjectId = glab.json(&["api", &endpoint]).ok()?;
+    (project.id > 0).then_some(project.id)
+}
+
+pub struct MrList {
+    pub statuses: HashMap<String, (u32, ReviewState)>,
+    pub incomplete: bool,
+}
+
+pub fn list_mrs_in<'a>(
+    repo: Option<&Path>,
+    origin_url: &str,
+    branches: impl Iterator<Item = &'a str>,
+) -> Result<MrList> {
+    let origin = Repository::parse(origin_url)?;
+    let project = format!("{}/{}", origin.host, origin.path);
+    let glab = GlabContext::new(origin_url)?;
+    // Match the GitHub history bound. GitLab caps each page at 100.
+    let mut mrs = Vec::new();
+    let mut incomplete = false;
+    for page in ["1", "2"] {
+        let batch = glab.json::<Vec<ListedMr>>(&[
+            "mr",
+            "list",
+            "--all",
+            "--output",
+            "json",
+            "--per-page",
+            "100",
+            "--page",
+            page,
+        ]);
+        let batch = match batch {
+            Ok(batch) => batch,
+            Err(error) if mrs.is_empty() => return Err(error),
+            Err(_) => {
+                incomplete = true;
+                break;
+            }
+        };
+        let last = batch.len() < 100;
+        mrs.extend(batch);
+        if last {
+            break;
+        }
+    }
+    let metadata = BranchInfo::load(repo)?;
+    let default_branch = git::get_default_branch_in(repo).ok();
+    let empty = BranchInfo::default();
+    // Resolve each distinct upstream remote at most once across the batch.
+    let mut forks = HashMap::new();
+    let statuses = branches
+        .filter_map(|branch| {
+            let info = metadata.get(branch).unwrap_or(&empty);
+            let status = info.find(
+                branch,
+                repo,
+                &project,
+                default_branch.as_deref(),
+                &mrs,
+                |remote| {
+                    *forks
+                        .entry(remote.to_owned())
+                        .or_insert_with(|| fork_project_id(&glab, &origin, repo, remote))
+                },
+            )?;
+            Some((branch.to_owned(), status))
+        })
+        .collect();
+    Ok(MrList {
+        statuses,
+        incomplete,
+    })
 }
 
 pub fn resolve(

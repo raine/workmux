@@ -3,12 +3,37 @@ title: "Configuration"
 description: Configure workmux with global defaults and project-specific settings
 ---
 
-workmux uses a two-level configuration system:
+workmux loads settings in order of increasing priority.
 
 - **Global** (`~/.config/workmux/config.yaml`): Personal defaults for all projects. Run `workmux config edit` to open it in your editor.
+- **Personal project** (optional) — a file selected by the global `projects` mapping
 - **Project** (`.workmux.yaml`): Project-specific overrides
 
 Project settings override global settings. When you run workmux from a subdirectory, it walks upward to find the nearest `.workmux.yaml`, allowing nested configs for monorepos. See [Monorepos](/guide/monorepos/#nested-configuration) for details. For hook lists (`post_create`, `pre_merge`, `pre_remove`) and file operation lists (`files.copy`, `files.symlink`, `remote_files.copy`, `remote_files.symlink`), you can use `"<global>"` to include global values alongside project-specific ones. Other settings like `panes` are replaced entirely when defined in the project config.
+
+## Personal project settings
+
+To keep a layout or setup command out of a shared repository, map the main checkout to a file in your global config.
+
+```yaml
+# ~/.config/workmux/config.yaml
+projects:
+  "~/workspace/web-app": projects/web-app.yaml
+```
+
+```yaml
+# ~/.config/workmux/projects/web-app.yaml
+agent: codex
+post_create:
+  - "<global>"
+  - bin/setup
+```
+
+Use an absolute checkout path or `~/`. Workmux resolves symlinks and uses the same mapping for all linked worktrees. Relative file paths start in the directory containing the global config. Absolute paths and `~/` also work. A missing or invalid file causes an error for the matching checkout.
+
+The personal file follows project config rules. Global-only settings, including `projects`, belong in the global file. In a repository hook or file list, `"<global>"` includes the combined global and personal list. The most specific `panes` or `windows` layout wins. The personal file never changes the working directory.
+
+With `workmux add --config` or `workmux open --config`, the specified file replaces both personal and repository settings for that invocation. Global defaults still apply.
 
 ## XDG Base Directory support
 
@@ -22,7 +47,26 @@ workmux respects the [XDG Base Directory Specification](https://specifications.f
 
 All workmux files live under a `workmux/` subdirectory within these base directories. If you have an existing config at the default location and later set a custom `XDG_CONFIG_HOME`, workmux will fall back to reading from `~/.config/workmux/` if no config exists at the new location.
 
-The host-side log lives at `$XDG_STATE_HOME/workmux/workmux.log` and includes sandbox network-proxy rejections - see [Debugging blocked requests](/guide/sandbox/features/#debugging-blocked-requests).
+## Logging
+
+workmux writes host logs to `$XDG_STATE_HOME/workmux/workmux.log` (default `~/.local/state/workmux/workmux.log`). At 10 MiB it renames the file to `workmux.log.1`, replacing the previous backup. An existing oversized log moves intact to that backup, so it can exceed 10 MiB until the next rotation.
+
+Set `log_level` in your global `~/.config/workmux/config.yaml` to control logging across all projects, including commands run by widgets. Project settings are ignored.
+
+```yaml
+log_level: warn
+```
+
+Choose `off`, `error`, `warn`, `info` (default), `debug`, or `trace`. Use `debug` to see command starts, successful exits, and stale pane observations. Deferred worktree cleanup failures are always recorded, even with logging off.
+
+A valid `RUST_LOG` filter overrides the global setting for that process. For example, a status bar can keep warnings and errors or silence routine logging entirely.
+
+```bash
+RUST_LOG=warn workmux status --all --json
+RUST_LOG=off workmux status --all --json
+```
+
+For sandbox network-proxy rejections, see [Debugging blocked requests](/guide/sandbox/features/#debugging-blocked-requests).
 
 ## Global configuration example
 
@@ -78,7 +122,7 @@ Most options have sensible defaults. You only need to configure what you want to
 | `worktree_dir`     | Directory for worktrees (absolute or relative). Supports `~` and `{project}`.          | `<project>__worktrees/`     |
 | `nerdfont`         | Enable nerdfont icons (prompted on first run)                                          | Prompted                    |
 | `window_prefix`    | Override tmux window/session prefix. Supports `{project}`.                             | Icon or `wm-`               |
-| `window_placement` | New tmux window placement. See [window placement](#window-placement).                  | `after_current`             |
+| `window_placement` | New window/tab placement. See [window placement](#window-placement).                   | `after_current`             |
 | `agent`            | Default agent for `<agent>` placeholder                                                | `claude`                    |
 | `agents`           | Named agent commands (global-only). See [named agents](/guide/agents/#named-agents).   | `{}`                        |
 | `prompt_file_only` | Write prompt files without injecting into agent commands                               | `false`                     |
@@ -105,6 +149,8 @@ branch.
 | `after_current` | Right after the window you ran the command from (default)            |
 | `rightmost`     | After the last window in the current session                         |
 | `after:N`       | Right after window index `N` in the current session (e.g. `after:4`) |
+
+On Zellij only `after_current` is honored: the new tab goes right after the tab you ran the command from. `rightmost` and `after:N` append it at the end of the tab bar.
 
 `after:N` keeps a block of fixed windows at the start of the session and puts workmux windows right after it:
 

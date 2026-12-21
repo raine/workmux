@@ -562,9 +562,13 @@ enum Commands {
     /// List all worktrees
     #[command(visible_alias = "ls")]
     List {
-        /// Show PR status for each worktree (requires gh CLI)
+        /// Show GitHub PR (gh) or GitLab MR (glab) status for each worktree
         #[arg(long)]
         pr: bool,
+
+        /// Forge for --pr (detects gitlab.com per repository, otherwise GitHub)
+        #[arg(long, value_enum, requires = "pr")]
+        forge: Option<Forge>,
 
         /// Output as JSON
         #[arg(long)]
@@ -1366,10 +1370,11 @@ pub fn run() -> Result<()> {
         }
         Commands::List {
             pr,
+            forge,
             json,
             all,
             filter,
-        } => command::list::run(pr, json, all, &filter),
+        } => command::list::run(pr, forge, json, all, &filter),
         Commands::Path { name } => {
             reject_remote("path", [&name])?;
             command::path::run(&name)
@@ -1815,6 +1820,12 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn list_forge_requires_pr() {
+        assert!(Cli::try_parse_from(["wm", "list", "--forge", "gitlab"]).is_err());
+        assert!(Cli::try_parse_from(["wm", "list", "--pr", "--forge", "github"]).is_ok());
     }
 
     #[test]

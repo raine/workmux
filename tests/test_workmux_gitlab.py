@@ -1,4 +1,4 @@
-"""Integration tests for GitLab merge request checkout with ``workmux add``."""
+"""Integration tests for GitLab merge request checkout and listing."""
 
 import json
 import shutil
@@ -83,7 +83,8 @@ def merge_request_json(
 
 
 def install_fake_glab(
-    env, calls: Sequence[tuple[list[str], dict[str, Any] | str, int]]
+    env,
+    calls: Sequence[tuple[list[str], dict[str, Any] | list[dict[str, Any]] | str, int]],
 ):
     """Install a strict Python glab fake and return its invocation log."""
     script_path = env.fake_bin_dir / "glab"
@@ -94,7 +95,7 @@ def install_fake_glab(
     specifications = [
         {
             "args": args,
-            "stdout": json.dumps(response) if isinstance(response, dict) else "",
+            "stdout": json.dumps(response) if not isinstance(response, str) else "",
             "stderr": response if isinstance(response, str) else "",
             "exit_code": exit_code,
         }
@@ -143,6 +144,19 @@ raise SystemExit(specification["exit_code"])
 """,
     )
     return log_path
+
+
+LIST_ARGS = [
+    "mr",
+    "list",
+    "--all",
+    "--output",
+    "json",
+    "--per-page",
+    "100",
+    "--page",
+    "1",
+]
 
 
 def assert_glab_calls(log_path: Path, expected: list[list[str]]) -> None:
@@ -273,6 +287,23 @@ def test_add_gitlab_self_hosted_numeric_with_forge_and_custom_name(
     assert (worktree_path / "merge-request-content.txt").read_text() == "self hosted\n"
     assert get_window_name("corp-review") in env.list_windows()
     assert_glab_calls(log_path, [view_args])
+
+    log_path.unlink()
+    requests = [merge_request_json(number=47, source_branch="topic/server-fix")]
+    install_fake_glab(env, [(LIST_ARGS, requests, 0), (LIST_ARGS, requests, 0)])
+    command = "list --pr --forge gitlab"
+    assert (
+        "!47 " in run_workmux_command(env, workmux_exe_path, repo_path, command).stdout
+    )
+    env.run_command(
+        ["git", "config", "branch.corp-review.merge", "refs/heads/another"],
+        cwd=repo_path,
+    )
+    assert (
+        "!47 "
+        not in run_workmux_command(env, workmux_exe_path, repo_path, command).stdout
+    )
+    assert_glab_calls(log_path, [LIST_ARGS, LIST_ARGS])
 
 
 @pytest.mark.parametrize(
@@ -559,7 +590,170 @@ def test_add_gitlab_fork_uses_project_remote_and_source_branch(
     remotes = env.run_command(["git", "remote"], cwd=repo_path).stdout.splitlines()
     assert "contributor" in remotes
     assert "gitlab-200" not in remotes
-    assert_glab_calls(log_path, [view_args, api_args, view_args, api_args])
+    calls = [view_args, api_args, view_args, api_args]
+    assert_glab_calls(log_path, calls)
+
+    # The fork remote was renamed and both local names differ from the source.
+    requests = [
+        merge_request_json(
+            number=321, source_branch="feature/new-ui", source_project_id=200
+        ),
+        merge_request_json(number=322, source_branch="feature/new-ui"),
+        merge_request_json(number=323, source_branch="reused-fork"),
+    ]
+    log_path.unlink()
+    install_fake_glab(
+        env,
+        [
+            (LIST_ARGS, requests, 0),
+            (LIST_ARGS, requests[1:], 0),
+            (LIST_ARGS, requests, 0),
+        ],
+    )
+    command = "list --pr --forge gitlab"
+    rows = run_workmux_command(env, workmux_exe_path, repo_path, command).stdout
+    assert rows.count("!321 ") == 2
+    assert "!322" not in rows and "!323" not in rows
+    stale = run_workmux_command(env, workmux_exe_path, repo_path, command).stdout
+    assert "!" not in stale
+    env.run_command(
+        ["git", "remote", "add", "other", f"https://{host}/other/widgets.git"],
+        cwd=repo_path,
+    )
+    for branch in [local_branch, "reused-fork"]:
+        env.run_command(
+            ["git", "config", f"branch.{branch}.remote", "other"], cwd=repo_path
+        )
+        env.run_command(
+            ["git", "config", f"branch.{branch}.merge", "refs/heads/feature/new-ui"],
+            cwd=repo_path,
+        )
+    changed = run_workmux_command(env, workmux_exe_path, repo_path, command).stdout
+    assert "!321" not in changed
+    assert_glab_calls(log_path, [LIST_ARGS, LIST_ARGS, LIST_ARGS])
+
+
+def test_list_gitlab_statuses(mux_server, workmux_exe_path, mux_repo_path):
+    env = mux_server
+    repo = mux_repo_path
+    env.run_command(
+        ["git", "remote", "add", "origin", "git@gitlab.com:acme/widgets.git"], cwd=repo
+    )
+    for branch in ["login", "search", "docs", "cleanup", "other"]:
+        env.run_command(
+            [
+                "git",
+                "worktree",
+                "add",
+                "-b",
+                branch,
+                str(get_worktree_path(repo, branch)),
+            ],
+            cwd=repo,
+        )
+    env.run_command(["git", "config", "branch.search.remote", "origin"], cwd=repo)
+    env.run_command(
+        ["git", "config", "branch.search.merge", "refs/heads/find"], cwd=repo
+    )
+    requests = [
+        merge_request_json(number=1, source_branch="login"),
+        dict(merge_request_json(number=12, source_branch="docs"), state="locked"),
+        dict(merge_request_json(number=2, source_branch="find"), draft=True),
+        dict(merge_request_json(number=3, source_branch="docs"), state="merged"),
+        dict(
+            merge_request_json(number=4, source_branch="cleanup"),
+            state="closed",
+            draft=True,
+        ),
+        dict(merge_request_json(number=5, source_branch="login"), state="closed"),
+        merge_request_json(number=6, source_branch="login", source_project_id=200),
+        merge_request_json(number=7, source_branch="other", source_project_id=200),
+        dict(
+            merge_request_json(number=8, source_branch="other"), source_project_id=None
+        ),
+    ]
+    log = install_fake_glab(
+        env, [(LIST_ARGS, requests, 0), (LIST_ARGS, "auth failed", 1)]
+    )
+
+    def listing(args):
+        return run_workmux_command(env, workmux_exe_path, repo, f"list {args}").stdout
+
+    assert "PR" not in listing("")
+    assert json.loads(listing("--json --pr")) == json.loads(listing("--json"))
+    assert not log.exists()
+    output = listing("--pr")
+    for branch, number, color in [
+        ("login", 1, 32),
+        ("search", 2, 90),
+        ("docs", 3, 35),
+        ("cleanup", 4, 31),
+    ]:
+        row = next(line for line in output.splitlines() if line.startswith(branch))
+        assert f"!{number} \x1b[{color}m" in row
+    assert output.count("!") == 4
+    failed = listing("--pr")
+    assert "login" in failed and "!" not in failed
+    assert_glab_calls(log, [LIST_ARGS, LIST_ARGS])
+
+
+def test_existing_local_branch_does_not_inherit_mr(
+    mux_server, workmux_exe_path, mux_repo_path, remote_repo_path
+):
+    env = mux_server
+    repo = mux_repo_path
+    setup_gitlab_origin(env, repo, remote_repo_path, "https://gitlab.com/acme/widgets")
+    create_merge_request_ref(env, repo, 20, "topic", "MR content")
+    env.run_command(["git", "branch", "local"], cwd=repo)
+    view = ["mr", "view", "20", "--output", "json"]
+    mr = merge_request_json(number=20, source_branch="topic")
+    log = install_fake_glab(env, [(view, mr, 0), (LIST_ARGS, [mr], 0)])
+    run_workmux_command(env, workmux_exe_path, repo, "add local --pr 20")
+    output = run_workmux_command(env, workmux_exe_path, repo, "list --pr").stdout
+    assert "local" in output and "!20" not in output
+    assert_glab_calls(log, [view, LIST_ARGS])
+
+
+def test_list_unrecorded_forks_and_partial_page(
+    mux_server, workmux_exe_path, mux_repo_path
+):
+    env = mux_server
+    repo = mux_repo_path
+
+    def git(*args):
+        env.run_command(["git", *args], cwd=repo)
+
+    git("remote", "add", "origin", "https://gitlab.com/acme/widgets")
+    for remote, owner in [("gitlab-200", "wrong"), ("contributor", "right")]:
+        git("remote", "add", remote, f"git@gitlab.com:{owner}/widgets.git")
+    for branch, remote in [
+        ("one", "contributor"),
+        ("two", "contributor"),
+        ("collision", "gitlab-200"),
+    ]:
+        git("worktree", "add", "-b", branch, str(get_worktree_path(repo, branch)))
+        git("config", f"branch.{branch}.remote", remote)
+        git("config", f"branch.{branch}.merge", "refs/heads/topic")
+    requests = [
+        merge_request_json(number=i, source_branch="topic", source_project_id=200)
+        for i in range(1, 101)
+    ]
+    page_two = [*LIST_ARGS[:-1], "2"]
+    wrong = ["api", "projects/wrong%2Fwidgets"]
+    right = ["api", "projects/right%2Fwidgets"]
+    log = install_fake_glab(
+        env,
+        [
+            (LIST_ARGS, requests, 0),
+            (page_two, "rate limited", 1),
+            (wrong, {"id": 300}, 0),
+            (right, {"id": 200}, 0),
+        ],
+    )
+    result = run_workmux_command(env, workmux_exe_path, repo, "list --pr")
+    assert result.stdout.count("!100 ") == 2
+    assert "incomplete GitLab" in result.stderr
+    assert_glab_calls(log, [LIST_ARGS, page_two, wrong, right])
 
 
 @pytest.mark.parametrize("is_fork", [False, True])

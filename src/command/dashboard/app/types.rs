@@ -4,11 +4,44 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
+use ratatui::layout::Rect;
+
 use crate::git::GitStatus;
 use crate::github::{BranchSummary, PrListEntry};
 use crate::workflow::types::WorktreeInfo;
 
 use super::super::diff::DiffView;
+
+/// A claim lasts for one dashboard session. Resizing or opening a modal
+/// can temporarily hide the tip without releasing the claim.
+pub enum ChasmTip {
+    Pending,
+    Active(Option<Rect>),
+    Retired,
+}
+
+impl ChasmTip {
+    pub fn place(&mut self, area: Option<Rect>, claim: impl FnOnce() -> bool) {
+        match self {
+            Self::Pending if area.is_some() => {
+                *self = if claim() {
+                    Self::Active(area)
+                } else {
+                    Self::Retired
+                };
+            }
+            Self::Active(current) => *current = area,
+            _ => {}
+        }
+    }
+
+    pub fn visible_area(&self) -> Option<Rect> {
+        match self {
+            Self::Active(area) => *area,
+            _ => None,
+        }
+    }
+}
 
 /// Unified event type for the dashboard event loop.
 /// All background threads and the input thread send events through a single channel.
@@ -28,6 +61,7 @@ pub enum AppEvent {
         PathBuf,
         Result<crate::workflow::types::RemoveResult, String>,
     ),
+    BatchComplete(Vec<PathBuf>, Option<String>),
     /// Result of a background add-worktree operation
     AddWorktreeResult(Result<String, String>),
     /// Result of fetching open PRs for the add-worktree modal
@@ -54,7 +88,6 @@ pub struct SweepOutcome {
 }
 
 use clap::ValueEnum;
-use ratatui::layout::Rect;
 
 /// Which tab is active in the dashboard
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -586,7 +619,16 @@ fn fuzzy_score(query: &str, target: &str) -> Option<i32> {
 }
 
 /// Plan for a pending worktree removal (shown in confirmation modal).
-pub struct RemovePlan {
+pub enum RemovePlan {
+    Single(SingleRemove),
+    Batch {
+        targets: Vec<crate::workflow::MarkedWorktree>,
+        keep: bool,
+        scroll: usize,
+    },
+}
+
+pub struct SingleRemove {
     pub handle: String,
     pub path: PathBuf,
     pub is_dirty: bool,

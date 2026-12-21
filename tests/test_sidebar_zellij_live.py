@@ -179,7 +179,11 @@ def live_zellij(
                     result = harness.action(
                         "list-panes", "--json", "--all", check=False
                     )
-                    return result.returncode == 0 and bool(json.loads(result.stdout))
+                    return (
+                        result.returncode == 0
+                        and bool(result.stdout.strip())
+                        and bool(json.loads(result.stdout))
+                    )
 
                 assert poll_until(ready, timeout=15), repr(output[-2000:])
                 # CLI actions use the last client to send a keystroke.
@@ -206,6 +210,55 @@ def live_zellij(
                     os.waitpid(pid, 0)
                 reader.join(timeout=2)
                 os.close(master)
+
+
+def test_background_tab_splits_the_requested_pane(live_zellij: LiveZellij) -> None:
+    mux = live_zellij
+    env = mux.env | {
+        "ZELLIJ": "0",
+        "ZELLIJ_SESSION_NAME": mux.session,
+        "ZELLIJ_PANE_ID": "0",
+    }
+
+    def run(*args: str) -> None:
+        subprocess.run(args, cwd=mux.root, env=env, check=True, timeout=30)
+
+    (mux.root / ".workmux.yaml").write_text(
+        f"worktree_dir: {mux.root}/trees\n"
+        "panes:\n  - {}\n  - split: horizontal\n  - split: vertical\n    target: 1\n"
+    )
+    run("git", "add", ".workmux.yaml")
+    run(
+        "git",
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.org",
+        "commit",
+        "-qm",
+        "initial",
+    )
+    mux.action("new-tab", "--name", "tail")
+    mux.action("go-to-tab-by-id", "0")
+    run(str(mux.executable), "add", "-b", "background")
+
+    tabs = sorted(
+        json.loads(mux.action("list-tabs", "--json").stdout),
+        key=lambda tab: tab["position"],
+    )
+    assert tabs[0]["active"] and tabs[0]["tab_id"] == 0
+    assert [tab["name"] for tab in tabs[1:]] == ["wm-background", "tail"]
+    panes = sorted(
+        (
+            p
+            for p in mux.panes()
+            if p["tab_id"] == tabs[1]["tab_id"] and not p["is_plugin"]
+        ),
+        key=lambda p: p["id"],
+    )
+    left, right, bottom = panes
+    assert left["pane_x"] < right["pane_x"] == bottom["pane_x"]
+    assert left["pane_y"] == right["pane_y"] < bottom["pane_y"]
 
 
 def ui_geometry(panes: list[dict[str, Any]]) -> dict[int, tuple[int, ...]]:

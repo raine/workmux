@@ -9,7 +9,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tracing::{info, trace, warn};
+use tracing::{debug, trace, warn};
 
 use super::sent::TurnFence;
 use super::types::{AgentState, GlobalSettings, PaneKey};
@@ -1561,7 +1561,7 @@ impl StateStore {
                         );
                         valid_agents.push(agent_pane);
                     } else {
-                        info!(pane_id, "reconcile: agent pane no longer exists");
+                        debug!(pane_id, "reconcile: agent pane no longer exists");
                         if prune_stale {
                             self.delete_agent(&state.pane_key)?;
                             let _ = mux.clear_status(&state.pane_key.pane_id);
@@ -1577,7 +1577,7 @@ impl StateStore {
                         );
                     } else {
                         // PID mismatch - pane ID was recycled by a new process
-                        info!(
+                        debug!(
                             pane_id,
                             stored_pid = state.pane_pid,
                             live_pid = live.pid.unwrap_or(0),
@@ -1603,7 +1603,7 @@ impl StateStore {
                         );
                     } else {
                         // Command changed - agent exited (e.g., "node" -> "zsh")
-                        info!(
+                        debug!(
                             pane_id,
                             stored_command = state.command,
                             live_command = live.current_command.as_deref().unwrap_or(""),

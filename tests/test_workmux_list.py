@@ -19,6 +19,12 @@ from .conftest import (
     write_workmux_config,
 )
 from .support.agent_state import stabilize_tmux_agent, start_active_agent
+from .test_workmux_gitlab import (
+    LIST_ARGS,
+    assert_glab_calls,
+    install_fake_glab,
+    merge_request_json,
+)
 
 
 def run_workmux_list(
@@ -629,6 +635,31 @@ def test_list_all_json_aggregates_repositories_and_agent_statuses(
     assert by_path[str(second.worktree)]["agent_statuses"] == ["done"]
     assert by_path[str(first.worktree)]["project"] == mux_repo_path.name
     assert by_path[str(second.worktree)]["project"] == second_repo.name
+
+    mux_server.run_command(
+        ["git", "remote", "add", "origin", "https://gitlab.com/acme/widgets"],
+        cwd=mux_repo_path,
+    )
+    install_fake_gh_pr_list_retry(mux_server, "feature-list-all-second")
+    mr = merge_request_json(number=42, source_branch="feature-list-all-first")
+    log = install_fake_glab(
+        mux_server, [(LIST_ARGS, [mr], 0), (LIST_ARGS, "auth failed", 1)]
+    )
+    mixed = run_workmux_list(mux_server, workmux_exe_path, second_repo, "--all --pr")
+    assert any(
+        "feature-list-all-first" in row and "!42" in row for row in mixed.splitlines()
+    )
+    assert any(
+        "feature-list-all-second" in row and "#77" in row for row in mixed.splitlines()
+    )
+    partial = run_workmux_list(mux_server, workmux_exe_path, second_repo, "--all --pr")
+    assert "#77" in partial and "!42" not in partial
+    install_fake_gh_pr_list_retry(mux_server, "feature-list-all-first")
+    forced = run_workmux_list(
+        mux_server, workmux_exe_path, mux_repo_path, "--pr --forge github"
+    )
+    assert "#77" in forced
+    assert_glab_calls(log, [LIST_ARGS, LIST_ARGS])
 
 
 @pytest.mark.parametrize("git_dir", [".git", ".bare"])

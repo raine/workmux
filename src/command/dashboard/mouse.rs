@@ -10,8 +10,9 @@ use super::app::{
     ViewMode,
 };
 use super::layout::{
-    FOOTER_HELP_WIDTH, REMOTE_TIP_GUIDE_COLUMNS, REMOTE_TIP_HIDE_COLUMNS, RemoteTipFooter,
-    dashboard_content_areas, dashboard_outer_areas, diff_view_areas, remote_tip_footer,
+    CHASM_HIDE_COLUMNS, CHASM_LINK_COLUMNS, FOOTER_HELP_WIDTH, REMOTE_TIP_GUIDE_COLUMNS,
+    REMOTE_TIP_HIDE_COLUMNS, RemoteTipFooter, dashboard_content_areas, dashboard_outer_areas,
+    diff_view_areas, remote_tip_footer,
 };
 use crate::config::DashboardLayout;
 
@@ -228,7 +229,7 @@ fn worktree_context_commands() -> Vec<PaletteCommand> {
             action: Action::CloseSelectedWorktreeWindow,
         },
         PaletteCommand {
-            label: "Remove worktree",
+            label: "Remove selected worktrees",
             key_hint: "r",
             action: Action::RemoveSelectedWorktree,
         },
@@ -408,6 +409,11 @@ fn dashboard_target_at(app: &App, column: u16, row: u16) -> MouseTarget {
     if row == outer[2].y {
         return dashboard_footer_target(app, column);
     }
+    if let Some(tip) = app.chasm_tip.visible_area()
+        && contains(tip, column, row)
+    {
+        return tip_target(column - tip.x, CHASM_LINK_COLUMNS, CHASM_HIDE_COLUMNS);
+    }
 
     let offset = match app.active_tab {
         DashboardTab::Agents => app.table_state.offset(),
@@ -553,14 +559,21 @@ fn remote_tip_target(tip: Rect, column: u16) -> Option<MouseTarget> {
     if !(tip.x..tip.right()).contains(&column) {
         return None;
     }
-    let offset = column - tip.x;
-    Some(if REMOTE_TIP_GUIDE_COLUMNS.contains(&offset) {
-        MouseTarget::Action(Action::OpenRemoteGuide)
-    } else if REMOTE_TIP_HIDE_COLUMNS.contains(&offset) {
-        MouseTarget::Action(Action::DismissRemoteTip)
+    Some(tip_target(
+        column - tip.x,
+        REMOTE_TIP_GUIDE_COLUMNS,
+        REMOTE_TIP_HIDE_COLUMNS,
+    ))
+}
+
+fn tip_target(offset: u16, link: std::ops::Range<u16>, hide: std::ops::Range<u16>) -> MouseTarget {
+    if link.contains(&offset) {
+        MouseTarget::Action(Action::OpenTip)
+    } else if hide.contains(&offset) {
+        MouseTarget::Action(Action::DismissTip)
     } else {
         MouseTarget::None
-    })
+    }
 }
 
 fn item_widths(items: &[FooterItem]) -> Vec<u16> {
@@ -954,13 +967,13 @@ mod tests {
             ] {
                 assert_eq!(
                     tip_target(width, tip_x + offset),
-                    MouseTarget::Action(Action::OpenRemoteGuide),
+                    MouseTarget::Action(Action::OpenTip),
                     "{width}"
                 );
             }
             assert_eq!(
                 tip_target(width, tip_x + REMOTE_TIP_HIDE_COLUMNS.start),
-                MouseTarget::Action(Action::DismissRemoteTip),
+                MouseTarget::Action(Action::DismissTip),
                 "{width}"
             );
         }
@@ -995,7 +1008,7 @@ mod tests {
             assert!(
                 !matches!(
                     tip_target(50, column),
-                    MouseTarget::Action(Action::OpenRemoteGuide | Action::DismissRemoteTip)
+                    MouseTarget::Action(Action::OpenTip | Action::DismissTip)
                 ),
                 "{column}"
             );

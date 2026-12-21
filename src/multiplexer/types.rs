@@ -242,6 +242,9 @@ pub struct CreateWindowParams<'a> {
     pub cwd: &'a std::path::Path,
     /// Optional tmux window target (ID or `session:index`) to insert after
     pub after_window: Option<&'a str>,
+    /// Whether the new window will be focused. `false` asks backends that can
+    /// to create it without stealing focus (currently only Zellij).
+    pub focus: bool,
 }
 
 /// Parameters for creating a new session

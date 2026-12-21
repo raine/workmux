@@ -35,6 +35,7 @@ export default function (pi: ExtensionAPI) {
   let sessionActive = false;
   let parentWorking = false;
   let parentAborted = false;
+  let dialog: "idle" | "active" | undefined;
   let activeCount: number | undefined;
   let unsubscribe: (() => void) | undefined;
   let writes = Promise.resolve();
@@ -68,6 +69,10 @@ export default function (pi: ExtensionAPI) {
   }
 
   function reportActivity() {
+    if (dialog) {
+      if (isWorking()) dialog = "active";
+      return setStatus("waiting");
+    }
     return setStatus(isWorking() ? "working" : parentAborted ? "clear" : "done");
   }
 
@@ -97,6 +102,7 @@ export default function (pi: ExtensionAPI) {
     if (!ctx.hasUI || ctx.mode === "rpc") return;
     await writes;
     activeCount = undefined;
+    dialog = undefined;
     lastStatus = undefined;
     pendingPrompt = undefined;
     parentWorking = !ctx.isIdle();
@@ -120,14 +126,14 @@ export default function (pi: ExtensionAPI) {
     pendingPrompt = { text: event.text, cwd: ctx.cwd };
     // Steering and follow-up messages are handled inside the running agent
     // loop, which starts no new `agent_start`.
-    if (isWorking()) await setStatus("working");
+    if (isWorking()) await reportActivity();
   });
 
   pi.on("agent_start", async () => {
     if (!sessionActive) return;
     parentWorking = true;
     parentAborted = false;
-    await setStatus("working");
+    await reportActivity();
   });
 
   pi.on("agent_settled", async (event, ctx) => {
@@ -137,12 +143,29 @@ export default function (pi: ExtensionAPI) {
     await reportActivity();
   });
 
+  pi.on("ui_prompt_start", async () => {
+    if (!sessionActive) return;
+    dialog = "idle";
+    await reportActivity();
+  });
+
+  pi.on("ui_prompt_end", async () => {
+    if (!sessionActive || !dialog) return;
+    // A standalone dialog has no completed turn to announce.
+    const standalone = dialog === "idle";
+    dialog = undefined;
+    if (standalone) await setStatus("clear");
+    else await reportActivity();
+  });
+
   pi.on("session_shutdown", async () => {
     unsubscribe?.();
     unsubscribe = undefined;
     const wasActive = sessionActive;
     sessionActive = false;
-    if (wasActive && activeCount !== undefined) {
+    if (wasActive && dialog) {
+      await setStatus("clear");
+    } else if (wasActive && activeCount !== undefined) {
       await setStatus(parentAborted ? "clear" : "done");
     }
     await writes;

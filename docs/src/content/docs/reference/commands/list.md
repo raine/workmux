@@ -17,11 +17,12 @@ workmux list [options] [worktree-or-branch...]
 
 ## Options
 
-| Flag     | Description                                                                                                                                                                                                                                          |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--all`  | Include worktrees from every repository represented by a tracked agent in the current multiplexer instance. Repositories without tracked agents cannot be discovered.                                                                                |
-| `--pr`   | Show GitHub PR status for each worktree. Requires the `gh` CLI to be installed and authenticated. Note that it shows pull requests' statuses with [Nerd Font](https://www.nerdfonts.com/) icons, which requires Nerd Font compatible font installed. |
-| `--json` | Output as JSON. Produces a JSON array with `project`, `project_path`, `handle`, `branch`, `path`, `is_main`, `mode`, `has_uncommitted_changes`, `is_open`, `agent_statuses`, and `created_at`.                                                       |
+| Flag      | Description                                                                                                                                                                                    |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--all`   | Include worktrees from every repository represented by a tracked agent in the current multiplexer instance. Repositories without tracked agents cannot be discovered.                          |
+| `--pr`    | Show GitHub pull request or GitLab merge request status for each worktree. Requires an authenticated `gh` (GitHub) or `glab` 1.37 or newer (GitLab).                                           |
+| `--forge` | Select `github` or `gitlab` for all listed repositories. Requires `--pr`.                                                                                                                      |
+| `--json`  | Output as JSON. Produces a JSON array with `project`, `project_path`, `handle`, `branch`, `path`, `is_main`, `mode`, `has_uncommitted_changes`, `is_open`, `agent_statuses`, and `created_at`. |
 
 ## Examples
 
@@ -32,6 +33,12 @@ workmux list
 # List with PR status
 workmux list --pr
 
+# List merge requests on a self-hosted GitLab instance
+workmux list --pr --forge gitlab
+
+# Detect the forge separately for each tracked project
+workmux list --all --pr
+
 # Output tracked projects as one JSON response
 workmux list --all --json
 
@@ -41,6 +48,16 @@ workmux list my-feature
 # Filter to multiple worktrees
 workmux list feature-auth feature-api
 ```
+
+## Pull and merge requests
+
+With `--pr`, workmux checks each local repository's `origin`. It uses GitLab for `gitlab.com` and GitHub otherwise. For self-hosted GitLab, pass `--forge gitlab`. With `--all`, an explicit forge applies to every project.
+
+The PR column shows GitHub numbers as `#42` and GitLab numbers as `!42`. The symbols are ● open, ○ draft, ◆ merged and × closed, or their Nerd Font equivalents. A dash means no match or an unavailable lookup. JSON output skips these lookups and keeps the same fields.
+
+Workmux checks up to 200 recent merge requests targeting `origin`. When `workmux add --pr` creates a branch, it records the exact MR in the branch's local Git configuration. This also works for forks and custom names. A missing MR or conflicting upstream leaves the row blank (`-`).
+
+For branches without a recorded MR, workmux matches the upstream branch, falling back to the local name when there is no upstream or it tracks the default branch on `origin`. Open requests take priority, followed by the highest MR number. For other upstream remotes on the same host, workmux looks up the source project once per remote to distinguish forks with identical branch names.
 
 ## Remote workspaces
 

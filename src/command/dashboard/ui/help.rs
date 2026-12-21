@@ -8,7 +8,7 @@ use ratatui::{
     widgets::{Cell, Paragraph, Row, Table},
 };
 
-use super::super::app::{App, RowContextKind};
+use super::super::app::{App, RemovePlan, RowContextKind};
 use super::super::keymap::{Context, help_rows};
 use super::popup::{centered_rect, popup_block, render_popup};
 use super::theme::ThemePalette;
@@ -58,9 +58,15 @@ pub fn render_confirm_kill(f: &mut Frame, app: &App) {
 }
 
 /// Render the remove worktree confirmation modal.
-pub fn render_confirm_remove(f: &mut Frame, app: &App) {
-    let Some(ref plan) = app.pending_remove else {
-        return;
+pub fn render_confirm_remove(f: &mut Frame, app: &mut App) {
+    let plan = match &mut app.pending_remove {
+        Some(RemovePlan::Single(plan)) => plan,
+        Some(RemovePlan::Batch {
+            targets,
+            keep,
+            scroll,
+        }) => return render_batch(f, &app.palette, targets, *keep, scroll),
+        None => return,
     };
     let palette = &app.palette;
 
@@ -145,6 +151,100 @@ pub fn render_confirm_remove(f: &mut Frame, app: &App) {
     render_popup(f, area, paragraph);
 }
 
+fn render_batch(
+    f: &mut Frame,
+    palette: &ThemePalette,
+    targets: &[crate::workflow::MarkedWorktree],
+    keep: bool,
+    scroll: &mut usize,
+) {
+    let width = f.area().width.min(76);
+    if width < 48 || f.area().height < 9 {
+        let area = centered_rect(f.area(), width, 3);
+        render_popup(
+            f,
+            area,
+            Paragraph::new(" Resize to review or Esc to cancel").block(popup_block(None, palette)),
+        );
+        return;
+    }
+    let mut rows = Vec::new();
+    for target in targets {
+        let mut label = target.handle.clone();
+        if target.branch != target.handle {
+            label.push_str(&format!(" → {}", target.branch));
+        }
+        if target.unmerged {
+            label.push_str("  (unmerged)");
+        }
+        let color = if target.unmerged {
+            palette.danger
+        } else {
+            palette.text
+        };
+        for part in textwrap::wrap(&label, usize::from(width - 6)) {
+            rows.push(Line::styled(
+                format!("   {part}"),
+                Style::default().fg(color),
+            ));
+        }
+    }
+    let visible = usize::from(f.area().height - 8);
+    *scroll = (*scroll).min(rows.len().saturating_sub(visible));
+    let hint = if rows.len() > visible {
+        "   ↑↓ scroll"
+    } else {
+        ""
+    };
+    let mut lines = vec![
+        Line::from(format!(
+            " Remove {} worktree{}?{hint}",
+            targets.len(),
+            if targets.len() == 1 { "" } else { "s" }
+        )),
+        Line::from(""),
+    ];
+    lines.extend(rows.into_iter().skip(*scroll).take(visible));
+    lines.push(Line::from(""));
+    let outcome = if keep {
+        " All branches will be kept."
+    } else if targets.iter().any(|t| t.unmerged) {
+        " Delete branches, including unmerged commits!"
+    } else {
+        " All selected branches will be deleted."
+    };
+    lines.push(Line::styled(
+        outcome,
+        Style::default().fg(if keep {
+            palette.success
+        } else {
+            palette.danger
+        }),
+    ));
+    lines.push(Line::from(""));
+    lines.push(render_modal_footer_row(
+        palette,
+        &[
+            ("y", " remove  "),
+            ("n", " cancel  "),
+            (
+                "k",
+                if keep {
+                    " delete branches"
+                } else {
+                    " keep branches"
+                },
+            ),
+        ],
+    ));
+    let area = centered_rect(f.area(), width, lines.len() as u16 + 2);
+    render_popup(
+        f,
+        area,
+        Paragraph::new(Text::from(lines)).block(popup_block(Some("Remove selected"), palette)),
+    );
+}
+
 /// Render the help overlay.
 pub fn render_help(f: &mut Frame, app: &App) {
     let ctx = get_help_context(app);
@@ -221,7 +321,7 @@ pub fn render_sweep_progress(f: &mut Frame, app: &App) {
     let content_width = lines.iter().map(|l| l.width()).max().unwrap_or(30);
     let width = (content_width as u16 + 4).max(36);
     let area = centered_rect(f.area(), width, height);
-    let block = popup_block(Some("Sweep"), palette);
+    let block = popup_block(Some("Removing worktrees"), palette);
     let paragraph = Paragraph::new(Text::from(lines)).block(block);
     render_popup(f, area, paragraph);
 }

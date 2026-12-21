@@ -316,7 +316,6 @@ pub(super) fn on(
         kill_all_sidebars_and_restore_layouts(tmux);
     }
 
-    let _ = std::thread::spawn(crate::tips::mark_sidebar_used);
     enable(tmux)?;
     set_sidebar_position(tmux, position);
     set_scope(tmux, &SidebarScope::Global);
@@ -436,7 +435,6 @@ pub(super) fn on_session(
     };
     ids.insert(session_id.clone());
     set_scope(tmux, &SidebarScope::Sessions(ids));
-    let _ = std::thread::spawn(crate::tips::mark_sidebar_used);
     ensure_daemon_running(&host)?;
     create_sidebars_in_session(tmux, &session_id, &config)?;
     install_hooks(tmux)?;

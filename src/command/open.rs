@@ -75,7 +75,7 @@ pub fn run(
         })
         .collect();
     if !unknown.is_empty()
-        && let Ok(config) = config::Config::load(None)
+        && let Ok(config) = config::Config::load_with_override(None, config_override)
         && !config.remotes.is_empty()
     {
         for name in config.remotes.keys() {

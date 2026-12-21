@@ -37,6 +37,27 @@ backends.</sub></sup>
 [introduction blog post](https://raine.dev/blog/introduction-to-workmux/) for a
 quick overview.
 
+> [!NOTE]
+> *"Build on your terminal setup instead of yet another agentic GUI that won't
+> exist next year."*
+>
+> — me, a few paragraphs below
+>
+> Well, turns out that I've now moved on from tmux after 15 years and I don't
+> use workmux anymore.
+>
+> I've been recently building [Chasm](https://github.com/raine/chasm), a native,
+> GPUI-based coding agent workspace with a built-in terminal multiplexer. It
+> keeps the worktree workflow from workmux, but everything is more streamlined
+> and integrated, since the agents, terminals and worktrees are all managed in
+> one app. It's essentially what workmux would be if I had control over the
+> multiplexer, the terminal and the agent UI.
+>
+> I killed my tmux server on December 11, 2026 and have been using Chasm as my
+> daily driver ever since.
+>
+> [Why I left tmux](https://github.com/raine/chasm#bro-why-leave-tmux-my-tmux-pain-points)
+
 ![workmux screenshot](https://raw.githubusercontent.com/raine/workmux/refs/heads/main/meta/screenshot_20260329_165534.webp)
 
 <a href="https://aventasks.dev/">
@@ -252,10 +273,12 @@ For manual installation, see
 
 ## Configuration
 
-workmux uses a two-level configuration system:
+workmux loads settings in order of increasing priority.
 
 - **Global** (`~/.config/workmux/config.yaml`): Personal defaults for all
   projects
+- **[Personal project](https://workmux.dev/guide/configuration/#personal-project-settings)**
+  (optional) — a file outside the repository shared by its worktrees
 - **Project** (`.workmux.yaml`): Project-specific overrides
 
 Project settings override global settings. When you run workmux from a
@@ -325,7 +348,7 @@ customize.
 | `window_prefix`    | Prefix for tmux window/session names. Supports `{project}`.                                           | `wm-`                       |
 | `mode`             | Tmux mode (`window` or `session`)                                                                     | `window`                    |
 | `default_session`  | Session to return to when a workmux session closes (session mode)                                     | Previous session            |
-| `window_placement` | New tmux window placement (`after_current`, `rightmost`, or `after:N`)                                | `after_current`             |
+| `window_placement` | New window/tab placement (`after_current`, `rightmost`, or `after:N`)                                 | `after_current`             |
 | `agent`            | Default agent for `<agent>` placeholder                                                               | `claude`                    |
 | `agents`         | Named agent commands ([docs](https://workmux.dev/guide/agents#named-agents), global-only)       | `{}`                        |
 | `merge_strategy`           | Default merge strategy (`merge`, `rebase`, `squash`)                                                  | `merge`                     |

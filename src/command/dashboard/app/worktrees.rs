@@ -275,10 +275,8 @@ impl App {
             }
             let _reset = ResetFlag(is_fetching);
 
-            // fetch_pr_status=false: the dashboard fetches PR status separately,
-            // and workflow::list's spinner would corrupt the TUI output
             if let Ok(worktrees) =
-                workflow::list_in(&config, mux.as_ref(), false, &[], repo_override.as_deref())
+                workflow::list_in(&config, mux.as_ref(), &[], repo_override.as_deref())
             {
                 let _ = tx.send(AppEvent::WorktreeList(worktrees));
             }
@@ -309,8 +307,13 @@ impl App {
         self.worktrees = self.all_worktrees.clone();
 
         // Merge PR data from dashboard's own PR fetching into worktrees
-        // (workflow::list is called with fetch_pr_status=false to avoid spinner)
         merge_worktree_prs(&mut self.worktrees, &self.pr_statuses);
+
+        self.marked.retain(|target| {
+            self.worktrees
+                .iter()
+                .any(|wt| wt.path == target.path && wt.branch == target.branch && !wt.is_main)
+        });
 
         // Apply name filter
         if !self.worktree_filter_text.is_empty() {
@@ -395,11 +398,47 @@ impl App {
         }
     }
 
-    /// Show the remove confirmation modal for the selected worktree.
-    /// Always shows the modal (even for clean worktrees). Skips main worktree.
-    /// Works from both the worktrees tab (uses selected worktree) and agents tab
-    /// (finds the worktree matching the selected agent's path).
+    pub fn toggle_worktree_mark(&mut self) {
+        let Some(wt) = self
+            .worktree_table_state
+            .selected()
+            .and_then(|i| self.worktrees.get(i))
+        else {
+            return;
+        };
+        self.status_message = None;
+        if let Some(i) = self.marked.iter().position(|m| m.path == wt.path) {
+            self.marked.remove(i);
+            return;
+        }
+        let target = (|| {
+            anyhow::ensure!(!wt.is_main, "Main worktree");
+            anyhow::ensure!(!self.removals.contains(&wt.path), "Removal in progress");
+            let ctx = worktree_context(&wt.path, self.mux.clone())?;
+            workflow::MarkedWorktree::capture(wt, &ctx)
+        })();
+        match target {
+            Ok(target) => self.marked.push(target),
+            Err(error) => {
+                self.status_message = Some((
+                    format!("Cannot select {}: {error:#}", wt.handle),
+                    std::time::Instant::now(),
+                ))
+            }
+        }
+    }
+
+    /// Confirm marked worktrees only on the Worktrees tab. Without marks,
+    /// use the current row or the selected agent's worktree.
     pub fn remove_selected_worktree(&mut self) {
+        if self.active_tab == DashboardTab::Worktrees && !self.marked.is_empty() {
+            self.pending_remove = Some(RemovePlan::Batch {
+                targets: self.marked.clone(),
+                keep: false,
+                scroll: 0,
+            });
+            return;
+        }
         let worktree = match self.active_tab {
             DashboardTab::Worktrees => {
                 let Some(selected) = self.worktree_table_state.selected() else {
@@ -433,26 +472,28 @@ impl App {
 
         let is_dirty = git::has_uncommitted_changes(&worktree.path).unwrap_or(true);
 
-        self.pending_remove = Some(RemovePlan {
+        self.pending_remove = Some(RemovePlan::Single(SingleRemove {
             handle: worktree.handle.clone(),
             path: worktree.path.clone(),
             is_dirty,
             is_unmerged: worktree.has_unmerged,
             keep_branch: false,
             force_armed: false,
-        });
+        }));
     }
 
     /// Toggle keep-branch in the pending remove plan.
     pub fn toggle_remove_keep_branch(&mut self) {
-        if let Some(ref mut plan) = self.pending_remove {
-            plan.keep_branch = !plan.keep_branch;
+        match &mut self.pending_remove {
+            Some(RemovePlan::Single(plan)) => plan.keep_branch = !plan.keep_branch,
+            Some(RemovePlan::Batch { keep, .. }) => *keep = !*keep,
+            None => {}
         }
     }
 
     /// Arm force mode for dirty worktree removal.
     pub fn arm_remove_force(&mut self) {
-        if let Some(ref mut plan) = self.pending_remove
+        if let Some(RemovePlan::Single(plan)) = &mut self.pending_remove
             && plan.is_dirty
         {
             plan.force_armed = true;
@@ -461,25 +502,72 @@ impl App {
 
     /// Execute the pending remove confirmation.
     pub fn confirm_remove(&mut self) {
-        let Some(plan) = self.pending_remove.take() else {
-            return;
+        let plan = match self.pending_remove.take() {
+            None => return,
+            Some(RemovePlan::Single(plan)) => plan,
+            Some(RemovePlan::Batch { targets, keep, .. }) => {
+                return self.remove_marked(targets, keep);
+            }
         };
 
         // Dirty worktrees require force to be armed
         if plan.is_dirty && !plan.force_armed {
-            self.pending_remove = Some(plan);
+            self.pending_remove = Some(RemovePlan::Single(plan));
             return;
         }
 
         if !self.removals.start(plan.path.clone()) {
             return;
         }
+        self.marked.retain(|target| target.path != plan.path);
         let mux = self.mux.clone();
         let tx = self.event_tx.clone();
         std::thread::spawn(move || {
             let result = remove_worktree(&plan.handle, &plan.path, plan.keep_branch, mux)
                 .map_err(|error| format!("{error:#}"));
             let _ = tx.send(AppEvent::RemoveWorktreeResult(plan.path, result));
+        });
+    }
+
+    fn remove_marked(&mut self, targets: Vec<workflow::MarkedWorktree>, keep: bool) {
+        if targets
+            .iter()
+            .any(|target| self.removals.contains(&target.path))
+        {
+            self.status_message = Some((
+                "Removal already in progress".into(),
+                std::time::Instant::now(),
+            ));
+            return;
+        }
+        let total = targets.len();
+        self.sweep_progress = Some(SweepProgress {
+            total,
+            current: 1,
+            handle: targets[0].handle.clone(),
+        });
+        let mux = self.mux.clone();
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let mut removed = Vec::new();
+            for (i, target) in targets.iter().enumerate() {
+                let _ = tx.send(AppEvent::SweepProgressUpdate(
+                    i + 1,
+                    total,
+                    target.handle.clone(),
+                ));
+                let result = worktree_context(&target.path, mux.clone())
+                    .and_then(|ctx| target.remove(keep, &ctx));
+                if let Err(error) = result {
+                    let _ = tx.send(AppEvent::BatchComplete(
+                        removed,
+                        Some(format!("{}: {error:#}", target.handle)),
+                    ));
+                    return;
+                }
+                removed.push(target.path.clone());
+            }
+            let _ = tx.send(AppEvent::BatchComplete(removed, None));
         });
     }
 
@@ -800,6 +888,7 @@ impl App {
         };
         let selected = &picker.projects[idx];
 
+        self.marked.clear();
         self.worktree_project_override = Some((selected.name.clone(), selected.path.clone()));
         self.worktrees.clear();
         self.all_worktrees.clear();

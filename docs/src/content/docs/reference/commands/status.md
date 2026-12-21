@@ -10,6 +10,9 @@ worktrees.
 workmux status [WORKTREE ...] [--all] [--json] [--git]
 ```
 
+For frequent polling, see [Logging](/guide/configuration/#logging) to set a
+global log level or override it for one widget with `RUST_LOG`.
+
 ## Options
 
 - `--all`: Include tracked agents across every repository in the current

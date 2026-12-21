@@ -144,6 +144,7 @@ pub struct App {
     pub worktree_sort_mode: WorktreeSortMode,
     /// Pending worktree removal (shown in confirmation modal)
     pub pending_remove: Option<RemovePlan>,
+    pub marked: Vec<crate::workflow::MarkedWorktree>,
     pub removals: WorktreeRemovals,
     /// Pending bulk sweep state (shown in sweep modal)
     pub pending_sweep: Option<SweepState>,
@@ -167,13 +168,12 @@ pub struct App {
     worktree_preview_path: Option<PathBuf>,
     /// Temporary status message shown in the footer (auto-clears after timeout)
     pub status_message: Option<(String, std::time::Instant)>,
-    /// Whether to show the "New: workmux sidebar" tip in the tab header
-    pub show_sidebar_tip: bool,
     /// Whether the agents footer may show the remote servers tip; it is
     /// drawn only when the footer has room for it.
     pub show_remote_tip: bool,
     /// Whether this session has counted a drawn remote servers tip.
     remote_tip_counted: bool,
+    pub chasm_tip: ChasmTip,
     /// Pane IDs of agents detected as interrupted by the sidebar daemon.
     pub interrupted_pane_ids: std::collections::HashSet<String>,
     /// Pending command palette state (shown in command palette modal)
@@ -246,9 +246,15 @@ impl App {
         let check_statuses = crate::github::load_check_cache();
         let hide_stale = load_hide_stale();
         let last_pane_id = load_last_pane_id();
-        // One feature tip at a time: the remote tip waits for the sidebar tip.
-        let show_sidebar_tip = crate::tips::should_show_sidebar_tip();
-        let show_remote_tip = !show_sidebar_tip && should_show_remote_tip(mux.as_ref(), &config);
+        let show_remote_tip = should_show_remote_tip(mux.as_ref(), &config);
+        let chasm_tip = if show_remote_tip
+            || crate::remote::node::operation::in_session()
+            || crate::sandbox::guest::is_sandbox_guest()
+        {
+            ChasmTip::Retired
+        } else {
+            ChasmTip::Pending
+        };
 
         let mut app = Self {
             terminal_area: Rect::default(),
@@ -309,6 +315,7 @@ impl App {
             worktree_filter_active: false,
             worktree_sort_mode: WorktreeSortMode::load(),
             pending_remove: None,
+            marked: Vec::new(),
             removals: WorktreeRemovals::default(),
             pending_sweep: None,
             pending_project_picker: None,
@@ -321,9 +328,9 @@ impl App {
             worktree_preview: None,
             worktree_preview_path: None,
             status_message: None,
-            show_sidebar_tip,
             show_remote_tip,
             remote_tip_counted: false,
+            chasm_tip,
             interrupted_pane_ids: std::collections::HashSet::new(),
             pending_command_palette: None,
             pending_row_context: None,

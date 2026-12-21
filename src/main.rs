@@ -40,52 +40,36 @@ mod workflow;
 mod xdg;
 
 use anyhow::Result;
-use tracing::{error, info};
+use tracing::{debug, error};
 
 fn main() -> Result<()> {
-    logger::init()?;
-    let context = LogContext::current();
-    let args = std::env::args().collect::<Vec<_>>();
-    let deferred_cleanup_worker = args.get(1).is_some_and(|arg| arg == "_deferred-cleanup");
-    info!(
-        args = ?args,
-        cwd = ?context.cwd,
-        tmux_pane = ?context.tmux_pane,
+    let log_guard = logger::init()?;
+    debug!(
+        args = ?std::env::args().collect::<Vec<_>>(),
+        cwd = ?std::env::current_dir().ok(),
+        tmux_pane = ?std::env::var("TMUX_PANE").ok(),
         "workmux start"
     );
 
     match cli::run() {
         Ok(result) => {
-            info!(
-                cwd = ?context.cwd,
-                tmux_pane = ?context.tmux_pane,
+            debug!(
+                cwd = ?std::env::current_dir().ok(),
+                tmux_pane = ?std::env::var("TMUX_PANE").ok(),
                 "workmux finished successfully"
             );
             Ok(result)
         }
         Err(err) => {
-            if !deferred_cleanup_worker {
+            if std::env::args().nth(1).as_deref() != Some("_deferred-cleanup") {
                 error!(error = ?err, "workmux failed");
             }
             if let Some(kind) = agent_error::kind_of(&err) {
                 eprintln!("Error: {}: {err:#}", kind.name());
+                drop(log_guard);
                 std::process::exit(kind.exit_code());
             }
             Err(err)
-        }
-    }
-}
-
-struct LogContext {
-    cwd: Option<std::path::PathBuf>,
-    tmux_pane: Option<String>,
-}
-
-impl LogContext {
-    fn current() -> Self {
-        Self {
-            cwd: std::env::current_dir().ok(),
-            tmux_pane: std::env::var("TMUX_PANE").ok(),
         }
     }
 }

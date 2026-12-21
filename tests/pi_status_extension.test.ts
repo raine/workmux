@@ -148,6 +148,8 @@ describe('pi workmux status extension', () => {
       expect(harness.listeners.has('suba:activity')).toBe(false);
       await harness.input('rewrite');
       await harness.emit('agent_start');
+      await harness.emit('ui_prompt_start');
+      await harness.emit('ui_prompt_end');
       await harness.emit('agent_settled');
       await harness.emit('session_shutdown');
       expect(harness.calls).toEqual([]);
@@ -160,6 +162,45 @@ describe('pi workmux status extension', () => {
     expect(harness.calls).toEqual([['register-agent']]);
     await harness.emit('session_shutdown');
     expect(harness.statuses).toEqual([]);
+  });
+
+  test('reports waiting until a dialog closes during a turn', async () => {
+    const harness = await createHarness();
+    await harness.emit('agent_start');
+    await harness.emit('ui_prompt_start');
+    expect(harness.statuses).toEqual(['working', 'waiting']);
+    await harness.emit('ui_prompt_end');
+    await harness.emit('agent_settled');
+    expect(harness.statuses).toEqual(['working', 'waiting', 'working', 'done']);
+  });
+
+  test.each([undefined, 0])('closing an idle dialog does not announce a completed turn (snapshot %s)', async (snapshot) => {
+    const harness = await createHarness(stoppedMessage(), { snapshot });
+    await harness.emit('ui_prompt_start');
+    await harness.emit('ui_prompt_end');
+    expect(harness.statuses.slice(-2)).toEqual(['waiting', 'clear']);
+  });
+
+  test('shutdown clears an open dialog before a new session starts', async () => {
+    const harness = await createHarness();
+    await harness.emit('ui_prompt_start');
+    await harness.emit('session_shutdown');
+    await harness.emit('session_start');
+    await harness.emit('agent_start');
+    expect(harness.statuses).toEqual(['waiting', 'clear', 'working']);
+  });
+
+  test('a dialog takes precedence over parent and child activity', async () => {
+    const harness = await createHarness();
+    await harness.emit('ui_prompt_start');
+    await harness.activity(1);
+    await harness.emit('agent_start');
+    await harness.input('steer');
+    await harness.emit('agent_settled');
+    expect(harness.statuses).toEqual(['waiting']);
+    await harness.emit('ui_prompt_end');
+    await harness.activity(0);
+    expect(harness.statuses).toEqual(['waiting', 'working', 'done']);
   });
 
   test('reports done only after the full agent run settles', async () => {

@@ -63,6 +63,25 @@ pub(super) fn diff_content_width(area: Rect, has_files: bool) -> Option<u16> {
 /// Width of the right-pinned `? Help` hint in the footer.
 pub(super) const FOOTER_HELP_WIDTH: u16 = 7;
 
+pub(super) const CHASM_TIP_WIDTH: u16 = 49;
+pub(super) const CHASM_LINK_COLUMNS: std::ops::Range<u16> = 26..41;
+pub(super) const CHASM_HIDE_COLUMNS: std::ops::Range<u16> = 43..49;
+
+/// Keep two spaces between the tip and the tabs or selection count,
+/// and match the left margin on the right.
+pub(super) fn chasm_tip_area(header: Rect, tabs_width: usize) -> Option<Rect> {
+    (header.height >= 2
+        && usize::from(header.width) >= tabs_width + usize::from(CHASM_TIP_WIDTH) + 4)
+        .then(|| {
+            Rect::new(
+                header.right() - CHASM_TIP_WIDTH - 2,
+                header.y,
+                CHASM_TIP_WIDTH,
+                1,
+            )
+        })
+}
+
 /// Width of the remote servers footer tip: `New: remote servers  g Guide  x Hide │ `.
 pub(super) const REMOTE_TIP_WIDTH: u16 = 39;
 /// Tip columns that open the guide: the feature name and `g Guide`.

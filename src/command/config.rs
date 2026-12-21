@@ -85,6 +85,7 @@ const DEFAULT_GLOBAL_CONFIG: &str = r#"# workmux global configuration
 # See: https://workmux.dev/guide/configuration
 
 # nerdfont: true
+# log_level: info
 # agent: claude
 # merge_strategy: rebase
 # merge_keep: true

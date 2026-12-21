@@ -9,15 +9,26 @@ use crate::state::store::get_state_dir;
 /// Guide linked from the remote servers tip and notice.
 pub const REMOTE_GUIDE_URL: &str = "https://workmux.dev/guide/remote/";
 
+pub const CHASM_URL: &str = "https://github.com/raine/chasm";
+
+/// Claim the first dashboard that has room to display the announcement.
+/// A separate marker keeps concurrent dashboards and updates to tips.json
+/// from showing it twice. If state can't be saved, skip the announcement.
+pub fn claim_chasm_tip() -> bool {
+    get_state_dir().is_ok_and(|dir| claim_chasm_tip_in(&dir))
+}
+
+fn claim_chasm_tip_in(dir: &std::path::Path) -> bool {
+    fs::create_dir_all(dir)
+        .and_then(|()| fs::File::create_new(dir.join("chasm-tip-shown")))
+        .is_ok()
+}
+
 /// Dashboard opens that show the remote servers tip before it retires.
 const REMOTE_TIP_MAX_VIEWS: u32 = 5;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TipsState {
-    #[serde(default)]
-    pub sidebar_tip_views: u32,
-    #[serde(default)]
-    pub sidebar_used: bool,
     #[serde(default)]
     pub remote_tip_views: u32,
     /// The user hid or followed a remote servers hint, or has configured a
@@ -50,36 +61,6 @@ fn save_tips(state: &TipsState) {
         let _ = fs::create_dir_all(parent);
     }
     let _ = serde_json::to_string(state).map(|json| fs::write(&path, json));
-}
-
-/// Check whether to show the sidebar tip and increment the view counter.
-///
-/// Returns true when all conditions are met:
-/// - TMUX env var is set (user is inside tmux)
-/// - sidebar has not been used before
-/// - tip has been shown fewer than 5 times
-pub fn should_show_sidebar_tip() -> bool {
-    should_show_sidebar_tip_for_tmux(std::env::var("TMUX").is_ok())
-}
-
-fn should_show_sidebar_tip_for_tmux(in_tmux: bool) -> bool {
-    if !in_tmux {
-        return false;
-    }
-    let mut state = load_tips();
-    if state.sidebar_used || state.sidebar_tip_views >= 5 {
-        return false;
-    }
-    state.sidebar_tip_views += 1;
-    save_tips(&state);
-    true
-}
-
-/// Mark the sidebar feature as used so the tip is never shown again.
-pub fn mark_sidebar_used() {
-    let mut state = load_tips();
-    state.sidebar_used = true;
-    save_tips(&state);
 }
 
 /// Apply `f` to the stored tips state, saving only when it changed.
@@ -142,35 +123,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tips_state_defaults() {
-        let state = TipsState::default();
-        assert_eq!(state.sidebar_tip_views, 0);
-        assert!(!state.sidebar_used);
-    }
-
-    #[test]
     fn tips_state_roundtrip() {
         let state = TipsState {
-            sidebar_tip_views: 3,
-            sidebar_used: true,
-            ..TipsState::default()
+            remote_tip_views: 3,
+            remote_tip_dismissed: true,
+            remote_notice_shown: true,
         };
         let json = serde_json::to_string(&state).unwrap();
-        let parsed: TipsState = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.sidebar_tip_views, 3);
-        assert!(parsed.sidebar_used);
-    }
-
-    #[test]
-    fn tips_state_deserializes_empty_object() {
-        let parsed: TipsState = serde_json::from_str("{}").unwrap();
-        assert_eq!(parsed.sidebar_tip_views, 0);
-        assert!(!parsed.sidebar_used);
-    }
-
-    #[test]
-    fn should_show_requires_tmux() {
-        assert!(!should_show_sidebar_tip_for_tmux(false));
+        assert_eq!(serde_json::from_str::<TipsState>(&json).unwrap(), state);
     }
 
     #[test]
@@ -197,6 +157,16 @@ mod tests {
         let mut state = TipsState::default();
         assert!(take_remote_notice(&mut state, false));
         assert!(!take_remote_notice(&mut state, false));
+    }
+
+    #[test]
+    fn only_one_dashboard_can_claim_the_chasm_tip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("workmux");
+        assert!(claim_chasm_tip_in(&dir));
+        fs::write(dir.join("tips.json"), "{}").unwrap();
+        assert!(!claim_chasm_tip_in(&dir));
+        assert!(!claim_chasm_tip_in(&dir.join("tips.json")));
     }
 
     #[test]

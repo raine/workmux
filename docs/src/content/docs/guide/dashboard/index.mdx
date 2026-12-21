@@ -87,7 +87,9 @@ Agent jumps close the dashboard by default. See [`close_on_jump`](/guide/dashboa
 | `o`      | Open PR in browser                     |
 | `O`      | Open PR checks in browser              |
 | `a`      | Add worktree                           |
-| `r`      | Remove worktree                        |
+| `Space`  | Select or deselect a worktree          |
+| `Esc`    | Clear selection                        |
+| `r`      | Remove selected or current worktree    |
 | `c`      | Close mux window (keeps worktree)      |
 | `R`      | Sweep (bulk remove merged/gone)        |
 | `s`      | Cycle sort mode                        |
@@ -125,6 +127,7 @@ released when the dashboard exits.
 - **PR Title** (`pr_title`): Pull request title (opt-in)
 - **PR Issues** (`pr_issues`): GitHub closing issue references (opt-in)
 - **Win** (`window`): Multiplexer window index, blank when the backend does not expose one
+- **Window Name** (`window_name`): Multiplexer window name, including custom names set with `tmux rename-window`
 - **Status** (`status`): Agent status icon (🤖 working, 💬 waiting, ✅ done, or "stale")
 - **Time** (`time`): Time since last status change
 - **Title** (`title`): Claude Code session title (auto-generated summary)
@@ -166,6 +169,29 @@ Press `F` to toggle the session filter. When active, only agents in the current 
 ## Stale filter
 
 Press `f` to toggle between showing all agents or hiding stale ones. The filter state persists across dashboard sessions within the same tmux server.
+
+## Remove multiple worktrees
+
+In **Worktrees**, press `Space` on each clean Git worktree you want to remove.
+Check marks follow the worktrees when you sort or filter. The selection count
+includes hidden rows. Press `Esc` outside the filter to clear the selection.
+
+Press `r` to review all selected worktrees, including hidden ones. Use the arrow
+keys to scroll. The dialog flags branches with unmerged commits. By default,
+removal closes the associated windows and deletes the local branches. Press
+`k` to keep **all** the branches, then `y` to confirm. Press `n` or `Esc` to
+cancel and keep your selection.
+
+Removal stops at the first failure. Earlier removals stay in effect. The
+dashboard checks for changes before closing the window and again after
+`pre_remove` hooks run. If a hook writes an untracked file, the window may
+already be closed, but the worktree and branch stay intact.
+
+The main worktree and main branch are protected. Batch removal also skips
+locked or detached worktrees, the dashboard's own worktree, worktrees containing
+other registered worktrees, handles with registered containers and jj workspaces.
+With nothing selected, `r` keeps its single-worktree behavior, including the
+separate force confirmation for uncommitted changes.
 
 ## Sweep
 

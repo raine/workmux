@@ -502,8 +502,9 @@ fn expire_git_roots(
     roots_by_agent: &mut HashMap<PathBuf, Option<PathBuf>>,
     last_revalidation: &mut Instant,
     now: Instant,
+    interval: Duration,
 ) -> bool {
-    if now.saturating_duration_since(*last_revalidation) < GIT_ROOT_REVALIDATION_INTERVAL {
+    if now.saturating_duration_since(*last_revalidation) < interval {
         return false;
     }
     *last_revalidation = now;
@@ -939,6 +940,15 @@ pub(super) fn spawn_git_worker(
     dirty_flag: Arc<AtomicBool>,
     wake_tx: std::sync::mpsc::SyncSender<()>,
 ) -> (GitCache, std::sync::mpsc::Sender<Vec<GitWorkerPath>>) {
+    spawn_git_worker_with_revalidation(term, dirty_flag, wake_tx, GIT_ROOT_REVALIDATION_INTERVAL)
+}
+
+fn spawn_git_worker_with_revalidation(
+    term: Arc<AtomicBool>,
+    dirty_flag: Arc<AtomicBool>,
+    wake_tx: std::sync::mpsc::SyncSender<()>,
+    root_revalidation_interval: Duration,
+) -> (GitCache, std::sync::mpsc::Sender<Vec<GitWorkerPath>>) {
     let cache: GitCache = Arc::new(Mutex::new(HashMap::new()));
     let cache_clone = cache.clone();
     let (tx, rx) = std::sync::mpsc::channel::<Vec<GitWorkerPath>>();
@@ -1068,6 +1078,7 @@ pub(super) fn spawn_git_worker(
                 &mut roots_by_agent,
                 &mut last_root_revalidation,
                 Instant::now(),
+                root_revalidation_interval,
             );
 
             let mut latest_entries = None;
@@ -1259,6 +1270,7 @@ pub(super) struct ProjectConfigCache {
 
 pub(super) struct ProjectConfigResolution {
     pub(super) directories: HashSet<PathBuf>,
+    pub(super) personal_files: HashSet<PathBuf>,
     pub(super) changed: bool,
     pub(super) reconciled: bool,
 }
@@ -1310,6 +1322,17 @@ impl ProjectConfigCache {
             }
         }
         ProjectConfigResolution {
+            personal_files: self
+                .entries
+                .values()
+                .filter_map(|entry| {
+                    entry
+                        .observation
+                        .as_ref()?
+                        .personal_file()
+                        .map(Path::to_owned)
+                })
+                .collect(),
             directories: self
                 .entries
                 .values()
@@ -1337,16 +1360,17 @@ const CONFIG_BASENAMES: [&str; 4] = ["config.yaml", "config.yml", ".workmux.yaml
 /// Access events must be ignored because reading a config file produces them
 /// on Linux. Reacting to those reads makes each reload schedule another one.
 /// Rescan events reload defensively because their paths may be incomplete.
-fn config_event_triggers_reload(event: &notify::Event) -> bool {
+fn config_event_triggers_reload(event: &notify::Event, mapped: &HashSet<PathBuf>) -> bool {
     if event.need_rescan() {
         return true;
     }
 
     !matches!(event.kind, notify::EventKind::Access(_))
         && event.paths.iter().any(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| CONFIG_BASENAMES.contains(&n))
+            mapped.contains(p)
+                || p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| CONFIG_BASENAMES.contains(&n))
         })
 }
 
@@ -1366,25 +1390,26 @@ pub(super) fn reload_daemon_config(config: &Mutex<Config>) {
 
 pub(super) struct ConfigWatchPaths {
     directories: HashSet<PathBuf>,
+    personal_files: HashSet<PathBuf>,
     #[cfg(test)]
     reconciled: Option<mpsc::Sender<()>>,
 }
 
-impl From<HashSet<PathBuf>> for ConfigWatchPaths {
-    fn from(directories: HashSet<PathBuf>) -> Self {
+impl ConfigWatchPaths {
+    pub(super) fn new(directories: HashSet<PathBuf>, personal_files: HashSet<PathBuf>) -> Self {
         Self {
             directories,
+            personal_files,
             #[cfg(test)]
             reconciled: None,
         }
     }
 }
 
-/// Spawn a thread that watches the global config file and per-project
-/// `.workmux.yaml` files and bumps `config_version` whenever a reload succeeds.
+/// Watch global, personal and repository configs and bump `config_version` on reload.
 ///
 /// Returns a channel for the daemon main loop to send the current set of
-/// project config directories (parents of `.workmux.yaml`) to watch.
+/// project config directories and mapped files to watch.
 pub(super) fn spawn_config_watcher(
     term: Arc<AtomicBool>,
     config: Arc<Mutex<Config>>,
@@ -1398,12 +1423,13 @@ pub(super) fn spawn_config_watcher(
         let (fs_tx, fs_rx) = mpsc::sync_channel::<notify::Result<notify::Event>>(64);
         let overflow = Arc::new(AtomicBool::new(false));
         let overflow_clone = overflow.clone();
+        let personal_files = Arc::new(Mutex::new(HashSet::<PathBuf>::new()));
+        let mapped = personal_files.clone();
         let mut watcher: SidebarWatcher = match SidebarWatcher::new(
             move |event: notify::Result<notify::Event>| {
-                if event
-                    .as_ref()
-                    .is_ok_and(|event| !config_event_triggers_reload(event))
-                {
+                if event.as_ref().is_ok_and(|event| {
+                    !config_event_triggers_reload(event, &mapped.lock().unwrap())
+                }) {
                     return;
                 }
                 if let Err(mpsc::TrySendError::Full(_)) = fs_tx.try_send(event) {
@@ -1443,7 +1469,7 @@ pub(super) fn spawn_config_watcher(
                         kind = "global",
                         "fd-leak debug (config)"
                     );
-                    watched_global = Some(dir.to_path_buf());
+                    watched_global = Some(dir.canonicalize().unwrap_or_else(|_| dir.to_owned()));
                 }
                 Err(e) => {
                     tracing::warn!("failed to watch global config dir {}: {}", dir.display(), e);
@@ -1454,7 +1480,18 @@ pub(super) fn spawn_config_watcher(
         while !term.load(Ordering::Relaxed) {
             // 1. Reconcile per-project watches from incoming path sets.
             while let Ok(request) = paths_rx.try_recv() {
-                let new_dirs = request.directories;
+                let mut new_dirs = request.directories;
+                // FSEvents reports canonical directory paths. Keep the final
+                // component literal so creation and atomic saves also match.
+                let mut files = HashSet::new();
+                for file in request.personal_files {
+                    if let (Some(dir), Some(name)) = (file.parent(), file.file_name()) {
+                        let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
+                        files.insert(dir.join(name));
+                        new_dirs.insert(dir);
+                    }
+                }
+                *personal_files.lock().unwrap() = files;
                 // A watch belongs to a directory inode, not merely its pathname.
                 use std::os::unix::fs::MetadataExt;
                 let identities: HashMap<_, _> = new_dirs
@@ -1536,12 +1573,10 @@ pub(super) fn spawn_config_watcher(
                 .unwrap_or_else(|| Duration::from_millis(500));
 
             match fs_rx.recv_timeout(timeout) {
-                Ok(Ok(event)) => {
-                    if config_event_triggers_reload(&event) {
-                        // Lock the deadline on the FIRST event in a burst; do
-                        // not slide it forward on every subsequent event.
-                        pending_reload_at.get_or_insert(Instant::now() + debounce);
-                    }
+                Ok(Ok(_)) => {
+                    // Lock the deadline on the FIRST event in a burst; do
+                    // not slide it forward on every subsequent event.
+                    pending_reload_at.get_or_insert(Instant::now() + debounce);
                 }
                 Ok(Err(e)) => tracing::warn!("config watch error: {}", e),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -1708,18 +1743,21 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             wake_tx,
         );
+        let personal = temp.path().join("settings/personal.yaml");
+        std::fs::create_dir(personal.parent().unwrap()).unwrap();
         let reconcile = |directories| {
             let (tx, rx) = mpsc::channel();
             paths_tx
                 .send(ConfigWatchPaths {
                     directories,
+                    personal_files: HashSet::from([personal.clone()]),
                     reconciled: Some(tx),
                 })
                 .unwrap();
             rx.recv_timeout(Duration::from_secs(10))
                 .expect("config watch reconciliation did not finish");
         };
-        let desired = HashSet::from([dir.clone(), global_dir]);
+        let desired = HashSet::from([dir.clone(), global_dir.canonicalize().unwrap()]);
         // Complete the missing-directory registration attempt before creating it.
         reconcile(desired.clone());
         std::fs::create_dir(&dir).unwrap();
@@ -1728,6 +1766,8 @@ mod tests {
         std::fs::write(&config_path, "agent: first").unwrap();
         wake_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(version.load(Ordering::Relaxed) > 0);
+        std::fs::write(&personal, "agent: personal").unwrap();
+        wake_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         std::fs::write(dir.join("temporary"), "agent: atomic").unwrap();
         std::fs::rename(dir.join("temporary"), &config_path).unwrap();
         wake_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -2228,12 +2268,14 @@ mod tests {
                 &mut roots,
                 &mut last_revalidation,
                 start + GIT_ROOT_REVALIDATION_INTERVAL - Duration::from_millis(1),
+                GIT_ROOT_REVALIDATION_INTERVAL,
             ));
             assert_eq!(resolve_git_worktrees_cached(&entries, &mut roots), initial);
             assert!(expire_git_roots(
                 &mut roots,
                 &mut last_revalidation,
                 start + GIT_ROOT_REVALIDATION_INTERVAL,
+                GIT_ROOT_REVALIDATION_INTERVAL,
             ));
             let resolved = resolve_git_worktrees_cached(&entries, &mut roots);
             assert!(resolved.contains_key(&child));
@@ -2294,6 +2336,7 @@ mod tests {
                 &mut roots,
                 &mut last_revalidation,
                 start + GIT_ROOT_REVALIDATION_INTERVAL * 2,
+                GIT_ROOT_REVALIDATION_INTERVAL,
             ));
             let merged = resolve_git_worktrees_cached(&entries, &mut roots);
             assert_eq!(merged, initial);
@@ -2402,7 +2445,9 @@ mod tests {
         let _stop = StopWorker(term.clone());
         let dirty = Arc::new(AtomicBool::new(false));
         let (wake_tx, wake_rx) = mpsc::sync_channel(1);
-        let (cache, paths_tx) = spawn_git_worker(term, dirty.clone(), wake_tx);
+        let revalidation_interval = Duration::from_millis(500);
+        let (cache, paths_tx) =
+            spawn_git_worker_with_revalidation(term, dirty.clone(), wake_tx, revalidation_interval);
         paths_tx
             .send(vec![GitWorkerPath {
                 path: child.clone(),
@@ -2436,10 +2481,7 @@ mod tests {
         init_repo(&child);
         run_git(&child, &["symbolic-ref", "HEAD", "refs/heads/child"]);
         // The worker must rediscover this root without another path-channel message.
-        wait_for_branch(
-            "child",
-            GIT_ROOT_REVALIDATION_INTERVAL + Duration::from_secs(5),
-        );
+        wait_for_branch("child", revalidation_interval + Duration::from_secs(5));
     }
 
     #[test]
@@ -2460,6 +2502,7 @@ mod tests {
             &mut roots,
             &mut last_revalidation,
             start + GIT_ROOT_REVALIDATION_INTERVAL,
+            GIT_ROOT_REVALIDATION_INTERVAL,
         ));
         let resolved = resolve_git_worktrees_cached(&entries, &mut roots);
         assert!(resolved.contains_key(&path));
@@ -2467,6 +2510,7 @@ mod tests {
             &mut roots,
             &mut last_revalidation,
             start + GIT_ROOT_REVALIDATION_INTERVAL + Duration::from_secs(1),
+            GIT_ROOT_REVALIDATION_INTERVAL,
         ));
         assert_eq!(resolve_git_worktrees_cached(&entries, &mut roots), resolved);
     }
@@ -2613,19 +2657,25 @@ mod tests {
             notify::EventKind::Remove(RemoveKind::File),
         ] {
             let event = notify::Event::new(kind).add_path(config.clone());
-            assert!(config_event_triggers_reload(&event), "kind: {kind:?}");
+            assert!(
+                config_event_triggers_reload(&event, &HashSet::new()),
+                "kind: {kind:?}"
+            );
         }
 
         let project = notify::Event::new(notify::EventKind::Modify(ModifyKind::Any))
             .add_path(PathBuf::from("/repo/.workmux.yaml"));
-        assert!(config_event_triggers_reload(&project));
+        assert!(config_event_triggers_reload(&project, &HashSet::new()));
 
         let atomic_rename = notify::Event::new(notify::EventKind::Modify(ModifyKind::Name(
             RenameMode::Both,
         )))
         .add_path(PathBuf::from("/home/u/.config/workmux/config.yaml.tmp"))
         .add_path(config);
-        assert!(config_event_triggers_reload(&atomic_rename));
+        assert!(config_event_triggers_reload(
+            &atomic_rename,
+            &HashSet::new()
+        ));
     }
 
     #[test]
@@ -2639,12 +2689,15 @@ mod tests {
             notify::EventKind::Access(AccessKind::Close(AccessMode::Write)),
         ] {
             let event = notify::Event::new(kind).add_path(config.clone());
-            assert!(!config_event_triggers_reload(&event), "kind: {kind:?}");
+            assert!(
+                !config_event_triggers_reload(&event, &HashSet::new()),
+                "kind: {kind:?}"
+            );
         }
 
         let unrelated = notify::Event::new(notify::EventKind::Modify(ModifyKind::Any))
             .add_path(PathBuf::from("/home/u/.config/workmux/other.txt"));
-        assert!(!config_event_triggers_reload(&unrelated));
+        assert!(!config_event_triggers_reload(&unrelated, &HashSet::new()));
     }
 
     #[test]
@@ -2652,7 +2705,7 @@ mod tests {
         let event =
             notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan);
 
-        assert!(config_event_triggers_reload(&event));
+        assert!(config_event_triggers_reload(&event, &HashSet::new()));
     }
 
     #[test]

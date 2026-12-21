@@ -4,18 +4,20 @@ use ansi_to_tui::IntoText;
 use ratatui::{
     Frame,
     layout::{Constraint, Flex, Layout, Rect},
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span, Text},
     widgets::{Block, Cell, Paragraph, Row, Table},
 };
 use std::collections::{BTreeMap, HashSet};
 
 use crate::agent_display::strip_oc_title_prefix;
-use crate::config::AgentColumn;
+use crate::config::{AgentColumn, ThemeMode};
 
-use super::super::app::{App, DashboardTab};
+use super::super::app::{App, ChasmTip, DashboardTab};
+use super::super::keymap::Context;
 use super::super::layout::{
-    FOOTER_HELP_WIDTH, dashboard_content_areas, dashboard_outer_areas, remote_tip_footer,
+    FOOTER_HELP_WIDTH, chasm_tip_area, dashboard_content_areas, dashboard_outer_areas,
+    remote_tip_footer,
 };
 use super::format;
 use super::format::{format_git_status, format_pr_status, truncate};
@@ -23,7 +25,7 @@ use super::theme::ThemePalette;
 use super::worktree::{render_worktree_preview, render_worktree_table};
 
 /// Render the tab header line showing Agents | Worktrees with active tab highlighted.
-fn render_tab_header(f: &mut Frame, app: &App, area: Rect) {
+fn render_tab_header(f: &mut Frame, app: &mut App, area: Rect, has_modal: bool) {
     let active_style = Style::default()
         .fg(app.palette.header)
         .add_modifier(Modifier::BOLD);
@@ -36,42 +38,74 @@ fn render_tab_header(f: &mut Frame, app: &App, area: Rect) {
         DashboardTab::Worktrees => (inactive_style, active_style),
     };
 
-    let tabs_spans = vec![
+    let mut tabs_spans = vec![
         Span::raw("  "),
         Span::styled("Agents", agents_style),
         Span::styled(" \u{2502} ", pipe_style),
         Span::styled("Worktrees", worktrees_style),
     ];
+    if app.active_tab == DashboardTab::Worktrees && !app.marked.is_empty() {
+        let hidden = app
+            .marked
+            .iter()
+            .filter(|m| !app.worktrees.iter().any(|wt| wt.path == m.path))
+            .count();
+        let suffix = if hidden > 0 {
+            format!(" ({hidden} hidden)")
+        } else {
+            String::new()
+        };
+        tabs_spans.push(Span::styled(
+            format!("  {} selected{suffix}", app.marked.len()),
+            Style::default().fg(app.palette.accent),
+        ));
+    }
     let rule = Line::from(Span::styled(
         "\u{2500}".repeat(area.width as usize),
         rule_style,
     ));
 
-    if app.show_sidebar_tip {
-        let tip_new = Style::default().fg(app.palette.header);
-        let tip_text = Style::default().fg(app.palette.text);
-        let tip_accent = Style::default().fg(app.palette.accent);
-        let tip_line = Line::from(vec![
-            Span::styled("New: ", tip_new),
-            Span::styled("Check out ", tip_text),
-            Span::styled("workmux sidebar ", tip_accent),
-        ]);
-        let tip_width = 32u16;
-        let cols = Layout::horizontal([Constraint::Fill(1), Constraint::Length(tip_width)])
-            .split(Rect::new(area.x, area.y, area.width, 1));
-        f.render_widget(Paragraph::new(Line::from(tabs_spans)), cols[0]);
-        f.render_widget(Paragraph::new(tip_line), cols[1]);
+    let tabs = Line::from(tabs_spans);
+    let tabs_width = tabs.width();
+    f.render_widget(Paragraph::new(vec![tabs, rule]), area);
+    if matches!(app.chasm_tip, ChasmTip::Retired) {
+        return;
+    }
+    let slot = match app.keymap_context() {
+        Context::DashboardNormal | Context::WorktreeNormal if !has_modal => {
+            chasm_tip_area(area, tabs_width)
+        }
+        _ => None,
+    };
+    app.chasm_tip.place(slot, crate::tips::claim_chasm_tip);
+    if let Some(slot) = app.chasm_tip.visible_area() {
         f.render_widget(
-            Paragraph::new(rule),
-            Rect::new(area.x, area.y + 1, area.width, 1),
+            Paragraph::new(chasm_tip_line(&app.palette, app.theme_mode)),
+            slot,
         );
-    } else {
-        f.render_widget(Paragraph::new(vec![Line::from(tabs_spans), rule]), area);
     }
 }
 
+fn chasm_tip_line(p: &ThemePalette, mode: ThemeMode) -> Line<'static> {
+    let mint = match mode {
+        ThemeMode::Dark => Color::Rgb(0x83, 0xf5, 0xc5),
+        ThemeMode::Light => Color::Rgb(0x00, 0x84, 0x5d),
+    };
+    let dim = Style::default().fg(p.dimmed);
+    let bold = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
+    let mut spans = vec![
+        Span::styled("From the workmux author · ", dim),
+        Span::styled("chasm", bold.fg(mint)),
+        Span::raw("  "),
+    ];
+    spans.extend(footer_cmd("g", "GitHub", dim, bold));
+    spans.push(Span::raw("  "));
+    spans.extend(footer_cmd("x", "Hide", dim, bold));
+    Line::from(spans)
+}
+
 /// Render the dashboard view (table + preview + footer).
-pub fn render_dashboard(f: &mut Frame, app: &mut App) {
+pub fn render_dashboard(f: &mut Frame, app: &mut App, has_modal: bool) {
     let area = f.area();
 
     // Check if backend supports preview
@@ -88,7 +122,7 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
     );
 
     // Tab header
-    render_tab_header(f, app, tab_area);
+    render_tab_header(f, app, tab_area, has_modal);
 
     // Table (agents or worktrees based on active tab)
     match app.active_tab {
@@ -156,6 +190,7 @@ struct AgentRowData {
     pr_title: String,
     pr_issues: String,
     window_index_label: String,
+    window_name: String,
     status_spans: Vec<(String, Style)>,
     duration_line: Line<'static>,
     title: String,
@@ -171,6 +206,7 @@ struct AgentColumnWidths {
     pr: u16,
     pr_title: u16,
     pr_issues: u16,
+    window_name: u16,
     title: u16,
     prompt: u16,
 }
@@ -234,6 +270,7 @@ fn agent_cell(column: AgentColumn, row: &AgentRowData, palette: &ThemePalette) -
         AgentColumn::Window => {
             Cell::from(row.window_index_label.clone()).style(Style::default().fg(palette.dimmed))
         }
+        AgentColumn::WindowName => Cell::from(row.window_name.clone()),
         AgentColumn::Status => Cell::from(format::spans_to_line(row.status_spans.clone())),
         AgentColumn::Time => Cell::from(row.duration_line.clone()),
         AgentColumn::Title => Cell::from(row.title.clone()),
@@ -291,6 +328,7 @@ fn agent_column_constraints(
             AgentColumn::PrIssues if index == last_column => Constraint::Fill(1),
             AgentColumn::PrIssues => Constraint::Length(widths.pr_issues),
             AgentColumn::Window => Constraint::Length(4), // window index
+            AgentColumn::WindowName => Constraint::Length(widths.window_name),
             AgentColumn::Status => Constraint::Length(8), // fixed (icons)
             AgentColumn::Time => Constraint::Length(10),  // HH:MM:SS + padding
             // A Fill column absorbs slack at its own position, which would
@@ -328,6 +366,7 @@ fn build_agent_table(
             AgentColumn::PrTitle => format::ResourceHeaderCell::Plain("PR Title"),
             AgentColumn::PrIssues => format::ResourceHeaderCell::Plain("PR Issues"),
             AgentColumn::Window => format::ResourceHeaderCell::Plain("Win"),
+            AgentColumn::WindowName => format::ResourceHeaderCell::Plain("Window Name"),
             AgentColumn::Status => format::ResourceHeaderCell::Plain("Status"),
             AgentColumn::Time => format::ResourceHeaderCell::Plain("Time"),
             AgentColumn::Title => format::ResourceHeaderCell::Plain("Title"),
@@ -516,6 +555,7 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
                     .window_index
                     .map(|index| index.to_string())
                     .unwrap_or_default(),
+                window_name: agent.window_name.clone(),
                 status_spans,
                 duration_line,
                 title,
@@ -573,6 +613,8 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
     let max_pr_title_width = format::calc_column_width(&pr_titles, 8, 60, 1);
     let pr_issues: Vec<String> = row_data.iter().map(|r| r.pr_issues.clone()).collect();
     let max_pr_issues_width = format::calc_column_width(&pr_issues, 9, 40, 1);
+    let window_names: Vec<String> = row_data.iter().map(|r| r.window_name.clone()).collect();
+    let max_window_name_width = format::calc_column_width(&window_names, 11, 40, 1);
 
     // Title width, used when the title is not the trailing column and so has to
     // size to its content. Capped to leave room for the columns after it.
@@ -589,6 +631,7 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
         pr: max_pr_width as u16,
         pr_title: max_pr_title_width,
         pr_issues: max_pr_issues_width,
+        window_name: max_window_name_width,
         title: max_title_width,
         prompt: max_prompt_width,
     };
@@ -939,6 +982,7 @@ fn render_worktree_footer_normal(f: &mut Frame, app: &App, area: Rect) {
     let mut items: Vec<Vec<Span<'static>>> = vec![
         footer_cmd("Enter", "Open", dimmed, bold_text),
         footer_cmd("a", "Add", dimmed, bold_text),
+        footer_cmd("Space", "Select", dimmed, bold_text),
         footer_cmd("r", "Remove", dimmed, bold_text),
         footer_cmd("R", "Sweep", dimmed, bold_text),
         footer_cmd("c", "Close", dimmed, bold_text),
@@ -947,6 +991,9 @@ fn render_worktree_footer_normal(f: &mut Frame, app: &App, area: Rect) {
         footer_toggle("s", "Sort", sort, true, dimmed, bold_text, active_style),
         footer_cmd("p", "Project", dimmed, bold_text),
     ];
+    if !app.marked.is_empty() {
+        items.insert(4, footer_cmd("Esc", "Clear", dimmed, bold_text));
+    }
     if !app.worktree_filter_text.is_empty() {
         items.push(footer_cmd(
             "/",
@@ -968,7 +1015,7 @@ mod tests {
     use ratatui::widgets::TableState;
 
     use super::*;
-    use crate::config::{ThemeConfig, ThemeMode};
+    use crate::config::ThemeConfig;
 
     fn palette() -> ThemePalette {
         ThemePalette::from_config(&ThemeConfig::default(), ThemeMode::Dark)
@@ -989,6 +1036,7 @@ mod tests {
             pr_title: "fix the dashboard".to_string(),
             pr_issues: "#308 #270".to_string(),
             window_index_label: "3".to_string(),
+            window_name: "API review".to_string(),
             status_spans: vec![("work".to_string(), Style::default())],
             duration_line: format::elapsed_time_line("00:42".to_string(), Some(42), palette),
             title: "the title".to_string(),
@@ -1010,6 +1058,7 @@ mod tests {
                 pr: 5,
                 pr_title: 20,
                 pr_issues: 12,
+                window_name: 12,
                 title: 12,
                 prompt: 6,
             },
@@ -1082,6 +1131,46 @@ mod tests {
     const TIP: &str = "New: remote servers  g Guide  x Hide │ ? Help ";
 
     #[test]
+    fn chasm_tip_waits_for_room_and_claims_only_once_per_session() {
+        let mut tip = ChasmTip::Pending;
+        let narrow = Rect::new(0, 0, 72, 2);
+        let wide = Rect::new(0, 0, 100, 2);
+        tip.place(chasm_tip_area(narrow, 20), || panic!("too narrow"));
+        assert!(tip.visible_area().is_none());
+        assert!(chasm_tip_area(wide, 48).is_none());
+        let slot = chasm_tip_area(wide, 20);
+        tip.place(slot, || true);
+        assert_eq!(tip.visible_area(), Some(Rect::new(49, 0, 49, 1)));
+        tip.place(None, || panic!("temporarily hidden"));
+        assert!(tip.visible_area().is_none());
+        tip.place(slot, || panic!("already claimed"));
+        assert_eq!(tip.visible_area(), slot);
+        let mut later = ChasmTip::Pending;
+        later.place(slot, || false);
+        later.place(slot, || panic!("retired"));
+        assert!(later.visible_area().is_none());
+    }
+
+    #[test]
+    fn chasm_tip_columns_match_its_text() {
+        use super::super::super::layout::{
+            CHASM_HIDE_COLUMNS, CHASM_LINK_COLUMNS, CHASM_TIP_WIDTH,
+        };
+        let line = chasm_tip_line(&palette(), ThemeMode::Dark);
+        assert_eq!(line.width() as u16, CHASM_TIP_WIDTH);
+        assert_eq!(line.spans[1].style.fg, Some(Color::Rgb(0x83, 0xf5, 0xc5)));
+        let text = line.to_string();
+        let columns = |range: std::ops::Range<u16>| {
+            text.chars()
+                .skip(range.start as usize)
+                .take(range.len())
+                .collect::<String>()
+        };
+        assert_eq!(columns(CHASM_LINK_COLUMNS), "chasm  g GitHub");
+        assert_eq!(columns(CHASM_HIDE_COLUMNS), "x Hide");
+    }
+
+    #[test]
     fn remote_tip_renders_between_hints_and_help() {
         let (line, drawn) = render_agents_footer(170, true);
         assert!(drawn);
@@ -1137,6 +1226,7 @@ mod tests {
             pr: 5,
             pr_title: 20,
             pr_issues: 12,
+            window_name: 12,
             title: 12,
             prompt: 60,
         }
@@ -1266,6 +1356,13 @@ mod tests {
             render_line(&[AgentColumn::Window, AgentColumn::Worktree], 1),
             "3    wt"
         );
+    }
+
+    #[test]
+    fn agents_table_shows_window_name_after_title_when_configured() {
+        let columns: Vec<AgentColumn> = serde_yaml::from_str("[title, window_name]").unwrap();
+        assert_eq!(render_line(&columns, 0), "Title        Window Name");
+        assert_eq!(render_line(&columns, 1), "the title    API review");
     }
 
     #[test]

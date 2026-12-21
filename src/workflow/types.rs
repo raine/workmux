@@ -99,7 +99,7 @@ pub struct RenameResult {
     pub agents_migrated: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorktreeCleanupIdentity {
     pub device: u64,
     pub inode: u64,

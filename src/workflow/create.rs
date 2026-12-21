@@ -566,6 +566,19 @@ fn create_impl(
             .context("Failed to create git worktree")?;
         }
         worktree_created = true;
+        if create_new
+            && let Some(review) = checkout_ref
+            && review.forge == super::pr::Forge::Gitlab
+            && let Some(remote) = remote_branch
+            && let Err(error) = crate::gitlab::record_checkout(
+                &context.execution_dir,
+                branch_name,
+                review.number,
+                remote,
+            )
+        {
+            warn!(%error, "Could not record GitLab MR for worktree listing");
+        }
 
         if headless {
             if let Err(error) = git::set_worktree_attachment_in(

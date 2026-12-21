@@ -57,7 +57,7 @@ jobs:
         run: |
           bin="target/${{ matrix.target }}/release/${BIN_NAME}"
           # Binary is already stripped via Cargo.toml profile.release.strip
-          tar -C "$(dirname "$bin")" -czf ${{ matrix.artifact }}.tar.gz ${BIN_NAME}
+          tar -C "$(dirname "$bin")" -czf ${{ matrix.artifact }}.tar.gz "${BIN_NAME}"
           shasum -a 256 ${{ matrix.artifact }}.tar.gz > ${{ matrix.artifact }}.sha256
       - uses: actions/upload-artifact@v4
         with:
@@ -72,12 +72,24 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Extract the author note before this release's changelog bullets
+        run: |
+          awk '
+            /^## / { selected = ($2 == ENVIRON["GITHUB_REF_NAME"]); note = 0; next }
+            selected && /^- / { exit }
+            selected && $0 == "**A note from the author**" { note = 1 }
+            note { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/author-note.md"
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
           token: ${{ secrets.RELEASE_TOKEN }}
+          body_path: ${{ runner.temp }}/author-note.md
           generate_release_notes: true
           files: |
             *.tar.gz
