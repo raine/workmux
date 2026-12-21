@@ -22,6 +22,10 @@ editUrl: https://github.com/raine/workmux/edit/main/CHANGELOG.md
 <!-- skipped: v0.1.25 -->
 <!-- skipped: v0.1.8 -->
 
+## Unreleased
+
+- Zellij 0.45 and later keep your current tab active when you use `add -b`, `open -b`, or `run` in another tab. On 0.44, workmux briefly switches tabs and tries to restore focus afterward. ([#400](https://github.com/raine/workmux/issues/400))
+
 ## v0.1.289 (2026-12-18)
 
 - Add personal per-project configuration outside the repository. Use `projects` in your global config to share settings across all linked worktrees. See [personal project settings](https://workmux.dev/guide/configuration#personal-project-settings). ([#390](https://github.com/raine/workmux/issues/390))
