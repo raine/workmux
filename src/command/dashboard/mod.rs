@@ -391,7 +391,26 @@ fn handle_terminal_event(
     }
 
     // Remove worktree confirmation modal
-    if app.pending_remove.is_some() {
+    if let Some(plan) = &mut app.pending_remove {
+        use crossterm::event::KeyCode;
+        if let app::RemovePlan::Batch { scroll, .. } = plan {
+            match key.code {
+                KeyCode::Up => {
+                    *scroll = scroll.saturating_sub(1);
+                    return;
+                }
+                KeyCode::Down => {
+                    *scroll = scroll.saturating_add(1);
+                    return;
+                }
+                KeyCode::Char('y')
+                    if app.terminal_area.height < 9 || app.terminal_area.width < 48 =>
+                {
+                    return;
+                }
+                _ => {}
+            }
+        }
         match key.code {
             crossterm::event::KeyCode::Char('y') => app.confirm_remove(),
             crossterm::event::KeyCode::Char('k') => app.toggle_remove_keep_branch(),

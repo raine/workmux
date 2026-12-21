@@ -28,6 +28,7 @@ pub enum AppEvent {
         PathBuf,
         Result<crate::workflow::types::RemoveResult, String>,
     ),
+    BatchComplete(Vec<PathBuf>, Option<String>),
     /// Result of a background add-worktree operation
     AddWorktreeResult(Result<String, String>),
     /// Result of fetching open PRs for the add-worktree modal
@@ -586,7 +587,16 @@ fn fuzzy_score(query: &str, target: &str) -> Option<i32> {
 }
 
 /// Plan for a pending worktree removal (shown in confirmation modal).
-pub struct RemovePlan {
+pub enum RemovePlan {
+    Single(SingleRemove),
+    Batch {
+        targets: Vec<crate::workflow::MarkedWorktree>,
+        keep: bool,
+        scroll: usize,
+    },
+}
+
+pub struct SingleRemove {
     pub handle: String,
     pub path: PathBuf,
     pub is_dirty: bool,

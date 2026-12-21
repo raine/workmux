@@ -228,7 +228,7 @@ fn worktree_context_commands() -> Vec<PaletteCommand> {
             action: Action::CloseSelectedWorktreeWindow,
         },
         PaletteCommand {
-            label: "Remove worktree",
+            label: "Remove selected worktrees",
             key_hint: "r",
             action: Action::RemoveSelectedWorktree,
         },

@@ -125,6 +125,7 @@ pub fn render_worktree_table(f: &mut Frame, app: &mut App, area: Rect) {
                 .map(|ts| agent::format_age(now.saturating_sub(ts)));
 
             WorktreeRowData {
+                marked: app.marked.iter().any(|m| m.path == wt.path),
                 jump_key,
                 project,
                 worktree_display,
@@ -158,6 +159,7 @@ pub fn render_worktree_table(f: &mut Frame, app: &mut App, area: Rect) {
 }
 
 struct WorktreeRowData {
+    marked: bool,
     jump_key: String,
     project: String,
     worktree_display: String,
@@ -235,7 +237,8 @@ fn build_worktree_table(
     header_state: format::ResourceHeaderState<'_>,
 ) -> Table<'static> {
     let palette = header_state.palette;
-    let header_cells: Vec<_> = columns
+    let show_marks = row_data.iter().any(|row| row.marked);
+    let mut header_cells: Vec<_> = columns
         .iter()
         .map(|column| match column {
             WorktreeColumn::Number => ResourceHeaderCell::Plain("#"),
@@ -295,7 +298,7 @@ fn build_worktree_table(
         .clamp(5, u16::MAX as usize) as u16;
 
     let last_column = columns.len().saturating_sub(1);
-    let constraints: Vec<_> = columns
+    let mut constraints: Vec<_> = columns
         .iter()
         .enumerate()
         .map(|(index, column)| match column {
@@ -316,13 +319,24 @@ fn build_worktree_table(
         })
         .collect();
 
+    if show_marks {
+        header_cells.insert(0, ResourceHeaderCell::Plain(""));
+        constraints.insert(0, Constraint::Length(1));
+    }
     let rows: Vec<_> = row_data
         .into_iter()
         .map(|data| {
-            let cells: Vec<_> = columns
+            let mut cells: Vec<_> = columns
                 .iter()
                 .map(|column| worktree_cell(*column, &data, palette))
                 .collect();
+            if show_marks {
+                cells.insert(
+                    0,
+                    Cell::from(if data.marked { "✓" } else { "" })
+                        .style(Style::default().fg(palette.accent)),
+                );
+            }
             let row = Row::new(cells);
             if data.is_current {
                 row.style(Style::default().bg(palette.current_row_bg))
@@ -639,6 +653,7 @@ mod tests {
 
     fn row() -> WorktreeRowData {
         WorktreeRowData {
+            marked: false,
             jump_key: "1".into(),
             project: "proj".into(),
             worktree_display: "wt".into(),

@@ -1,14 +1,217 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use std::io::{self, Write};
 use std::path::PathBuf;
 
+use crate::cmd::Cmd;
 use crate::git;
 use crate::sandbox;
 use tracing::{debug, info};
 
 use super::cleanup;
 use super::context::WorkflowContext;
-use super::types::RemoveResult;
+use super::types::{RemoveResult, WorktreeCleanupIdentity, WorktreeInfo};
+
+/// A clean linked Git worktree and the exact branch tip the user selected.
+#[derive(Clone, Debug)]
+pub struct MarkedWorktree {
+    pub path: PathBuf,
+    pub handle: String,
+    pub branch: String,
+    pub unmerged: bool,
+    identity: WorktreeCleanupIdentity,
+    head: String,
+    main: String,
+}
+
+impl MarkedWorktree {
+    pub fn capture(wt: &WorktreeInfo, ctx: &WorkflowContext) -> Result<Self> {
+        ensure!(
+            !wt.is_main && !ctx.is_main_worktree(&wt.path),
+            "Main worktree"
+        );
+        ensure!(!ctx.jj, "Remove jj workspaces individually");
+        ensure!(wt.branch != ctx.main_branch, "Protected main branch");
+        let identity = cleanup::capture_worktree_identity(&wt.path, &wt.repo_key)?
+            .context("Worktree missing")?;
+        let head = Cmd::new("git")
+            .workdir(&wt.path)
+            .args(&["rev-parse", "--verify", "HEAD^{commit}"])
+            .run_and_capture_stdout()?;
+        let unmerged = Self::is_unmerged(&wt.path, &head, &ctx.main_branch)?;
+        let target = Self {
+            path: wt.path.clone(),
+            handle: wt.handle.clone(),
+            branch: wt.branch.clone(),
+            unmerged,
+            identity,
+            head,
+            main: ctx.main_branch.clone(),
+        };
+        target.validate(true)?;
+        Ok(target)
+    }
+
+    fn is_unmerged(path: &std::path::Path, head: &str, main: &str) -> Result<bool> {
+        // A short revision can resolve to a tag instead of the main branch.
+        let base = if git::local_branch_exists_in(main, Some(path))? {
+            format!("refs/heads/{main}")
+        } else {
+            format!("refs/remotes/origin/{main}")
+        };
+        let commits = Cmd::new("git")
+            .workdir(path)
+            .args(&["rev-list", "-1", head, "--not", &base, "--"])
+            .run_and_capture_stdout()
+            .context("Cannot verify merge status")?;
+        Ok(!commits.is_empty())
+    }
+
+    pub(super) fn validate(&self, keep: bool) -> Result<()> {
+        let repo = &self.identity.repository;
+        ensure!(
+            cleanup::capture_worktree_identity(&self.path, &repo.common_dir)?.as_ref()
+                == Some(&self.identity),
+            "Worktree identity changed"
+        );
+        ensure!(
+            repo.admin_dir.parent() == Some(repo.common_dir.join("worktrees").as_path()),
+            "Expected a linked Git worktree"
+        );
+        ensure!(
+            !repo.admin_dir.join("locked").try_exists()?,
+            "Locked worktree"
+        );
+        ensure!(
+            !std::env::current_dir()?.starts_with(&self.path),
+            "Remove the dashboard's own worktree individually"
+        );
+        ensure!(
+            crate::state::StateStore::new()?
+                .list_containers(&self.handle)
+                .is_empty(),
+            "Remove worktrees with registered containers individually"
+        );
+        let trees = git::list_worktrees_in(Some(&repo.common_dir))?;
+        ensure!(
+            !trees
+                .iter()
+                .any(|(path, _)| path != &self.path && path.starts_with(&self.path)),
+            "Contains another worktree"
+        );
+        // A detached checkout can still own a branch during rebase or bisect.
+        for (path, branch) in &trees {
+            if branch != "(detached)" {
+                continue;
+            }
+            let admin = git::RepositoryIdentity::discover(path)?.admin_dir;
+            for file in [
+                "rebase-merge/head-name",
+                "rebase-apply/head-name",
+                "BISECT_START",
+            ] {
+                let state = admin.join(file);
+                if state.try_exists()? {
+                    let name = std::fs::read_to_string(state)?;
+                    let name = name.trim();
+                    ensure!(
+                        name.strip_prefix("refs/heads/").unwrap_or(name) != self.branch,
+                        "Branch in use by another worktree"
+                    );
+                }
+            }
+        }
+        ensure!(
+            trees
+                .iter()
+                .filter(|(p, b)| p.file_name() == self.path.file_name() || *b == self.branch)
+                .count()
+                == 1
+                && trees.contains(&(self.path.clone(), self.branch.clone())),
+            "Ambiguous or changed worktree"
+        );
+        let git = || Cmd::new("git").workdir(&self.path);
+        let reference = git()
+            .args(&["symbolic-ref", "--quiet", "HEAD"])
+            .run_and_capture_stdout()
+            .context("Detached or unknown branch")?;
+        ensure!(
+            reference == format!("refs/heads/{}", self.branch),
+            "Branch changed"
+        );
+        let head = git()
+            .args(&["rev-parse", "--verify", "HEAD"])
+            .run_and_capture_stdout()?;
+        ensure!(head == self.head, "Branch tip changed");
+        if !keep {
+            ensure!(
+                !repo
+                    .common_dir
+                    .join(format!("refs/heads/{}.lock", self.branch))
+                    .try_exists()?,
+                "Branch locked"
+            );
+            ensure!(
+                self.unmerged || !Self::is_unmerged(&self.path, &self.head, &self.main)?,
+                "Branch is now unmerged"
+            );
+        }
+        let status = git()
+            .args(&[
+                "--no-optional-locks",
+                "status",
+                "--porcelain",
+                "--untracked-files=normal",
+                "--ignore-submodules=none",
+            ])
+            .run()
+            .context("Cannot verify worktree status")?;
+        ensure!(status.stderr.is_empty(), "Cannot verify worktree status");
+        ensure!(status.stdout.is_empty(), "Uncommitted changes");
+        Ok(())
+    }
+
+    pub fn remove(&self, keep: bool, ctx: &WorkflowContext) -> Result<RemoveResult> {
+        ensure!(
+            !ctx.jj
+                && self.main == ctx.main_branch
+                && self.identity.repository.common_dir == ctx.git_common_dir.canonicalize()?,
+            "Repository or main branch changed"
+        );
+        remove_with_hook_output(&self.handle, false, keep, ctx, false, Some(self))
+    }
+
+    pub(super) fn delete_branch(&self) -> Result<()> {
+        let dir = &self.identity.repository.common_dir;
+        ensure!(
+            !git::list_worktrees_in(Some(dir))?
+                .iter()
+                .any(|(_, b)| *b == self.branch),
+            "Branch is still checked out"
+        );
+        // Compare and delete atomically, even for an unmerged tip.
+        Cmd::new("git")
+            .workdir(dir)
+            .args(&[
+                "update-ref",
+                "--no-deref",
+                "-d",
+                &format!("refs/heads/{}", self.branch),
+                &self.head,
+            ])
+            .run()
+            .context("Branch deletion failed")?;
+        let _ = Cmd::new("git")
+            .workdir(dir)
+            .args(&[
+                "config",
+                "--local",
+                "--remove-section",
+                &format!("branch.{}", self.branch),
+            ])
+            .run();
+        Ok(())
+    }
+}
 
 pub fn fallback_worktree_path(handle: &str, context: &WorkflowContext) -> Result<Option<PathBuf>> {
     let path = context.worktree_base_dir()?.join(handle);
@@ -26,7 +229,7 @@ pub fn remove(
     keep_branch: bool,
     context: &WorkflowContext,
 ) -> Result<RemoveResult> {
-    remove_with_hook_output(handle, force, keep_branch, context, true)
+    remove_with_hook_output(handle, force, keep_branch, context, true, None)
 }
 
 /// Remove a worktree while keeping hook output away from the terminal.
@@ -36,7 +239,7 @@ pub fn remove_quiet(
     keep_branch: bool,
     context: &WorkflowContext,
 ) -> Result<RemoveResult> {
-    remove_with_hook_output(handle, force, keep_branch, context, false)
+    remove_with_hook_output(handle, force, keep_branch, context, false, None)
 }
 
 fn remove_with_hook_output(
@@ -45,6 +248,7 @@ fn remove_with_hook_output(
     keep_branch: bool,
     context: &WorkflowContext,
     show_hook_output: bool,
+    marked: Option<&MarkedWorktree>,
 ) -> Result<RemoveResult> {
     info!(handle = handle, force, keep_branch, "remove:start");
 
@@ -65,6 +269,14 @@ fn remove_with_hook_output(
             }
         }
     };
+
+    if let Some(target) = marked {
+        ensure!(
+            target.path == worktree_path && target.branch == branch_name,
+            "Worktree or branch changed"
+        );
+        target.validate(keep_branch)?;
+    }
 
     // Extract actual handle from worktree path (directory name)
     // User may have provided branch name (with slashes) but window names use handle (with dashes)
@@ -133,7 +345,8 @@ fn remove_with_hook_output(
         if !force {
             crate::jj::check_removal(&worktree_path, &branch_name, keep_branch)?;
         }
-    } else if worktree_path.exists()
+    } else if marked.is_none()
+        && worktree_path.exists()
         && !git::has_missing_admin_dir(&worktree_path)
         && git::has_uncommitted_changes(&worktree_path)?
         && !force
@@ -143,17 +356,14 @@ fn remove_with_hook_output(
         ));
     }
 
-    // Note: Unmerged branch check removed - git branch -d/D handles this natively
-    // The CLI provides a user-friendly confirmation prompt before calling this function
-
-    // Stop any running containers for this worktree before killing the window.
-    // This is necessary because tmux kill-window sends SIGHUP which doesn't allow
-    // the supervisor's Drop handler to run. We try unconditionally since sandbox
-    // may have been enabled via --sandbox flag even if disabled in config.
-    sandbox::stop_containers_for_handle(actual_handle);
+    // Container registrations are keyed by handle alone. Batch removal refuses
+    // registered handles to avoid stopping another repository's containers.
+    if marked.is_none() {
+        sandbox::stop_containers_for_handle(actual_handle);
+    }
 
     info!(branch = %branch_name, keep_branch, "remove:cleanup start");
-    let cleanup_result = cleanup::cleanup(
+    let cleanup_result = cleanup::cleanup_impl(
         context,
         &branch_name,
         actual_handle,
@@ -164,6 +374,8 @@ fn remove_with_hook_output(
             no_hooks: false,
             show_hook_output,
         },
+        false,
+        marked,
     )?;
 
     if attachment.manages_mux() {

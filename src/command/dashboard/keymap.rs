@@ -104,6 +104,8 @@ fn worktree_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             Some(Action::WorktreePrevious)
         }
+        KeyCode::Char(' ') => Some(Action::ToggleWorktreeMark),
+        KeyCode::Esc => Some(Action::ClearWorktreeMarks),
         KeyCode::Enter => Some(Action::JumpToSelectedWorktree),
         KeyCode::Char('o') => Some(Action::OpenPr),
         KeyCode::Char('O') => Some(Action::OpenPrChecks),
@@ -251,7 +253,9 @@ pub fn help_rows(ctx: Context, exit_key: InputExitKey) -> Vec<(String, &'static 
             ("o", "Open PR in browser"),
             ("O", "Open PR checks in browser"),
             ("a", "Add worktree"),
-            ("r", "Remove worktree"),
+            ("Space", "Toggle selection"),
+            ("Esc", "Clear selection"),
+            ("r", "Remove selected worktrees"),
             ("c", "Close mux window"),
             ("R", "Sweep cleanup"),
             ("s", "Cycle sort mode"),
@@ -440,7 +444,7 @@ mod tests {
 
         for (ctx, expected) in [
             (Context::DashboardNormal, None),
-            (Context::WorktreeNormal, None),
+            (Context::WorktreeNormal, Some(Action::ClearWorktreeMarks)),
             (Context::DashboardInput, Some(Action::ExitInputMode)),
             (Context::DashboardFilter, Some(Action::ClearFilter)),
             (Context::WorktreeFilter, Some(Action::ClearFilter)),

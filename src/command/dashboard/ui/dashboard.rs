@@ -36,18 +36,34 @@ fn render_tab_header(f: &mut Frame, app: &App, area: Rect) {
         DashboardTab::Worktrees => (inactive_style, active_style),
     };
 
-    let tabs_spans = vec![
+    let mut tabs_spans = vec![
         Span::raw("  "),
         Span::styled("Agents", agents_style),
         Span::styled(" \u{2502} ", pipe_style),
         Span::styled("Worktrees", worktrees_style),
     ];
+    if app.active_tab == DashboardTab::Worktrees && !app.marked.is_empty() {
+        let hidden = app
+            .marked
+            .iter()
+            .filter(|m| !app.worktrees.iter().any(|wt| wt.path == m.path))
+            .count();
+        let suffix = if hidden > 0 {
+            format!(" ({hidden} hidden)")
+        } else {
+            String::new()
+        };
+        tabs_spans.push(Span::styled(
+            format!("  {} selected{suffix}", app.marked.len()),
+            Style::default().fg(app.palette.accent),
+        ));
+    }
     let rule = Line::from(Span::styled(
         "\u{2500}".repeat(area.width as usize),
         rule_style,
     ));
 
-    if app.show_sidebar_tip {
+    if app.show_sidebar_tip && (app.marked.is_empty() || area.width >= 84) {
         let tip_new = Style::default().fg(app.palette.header);
         let tip_text = Style::default().fg(app.palette.text);
         let tip_accent = Style::default().fg(app.palette.accent);
@@ -948,6 +964,7 @@ fn render_worktree_footer_normal(f: &mut Frame, app: &App, area: Rect) {
     let mut items: Vec<Vec<Span<'static>>> = vec![
         footer_cmd("Enter", "Open", dimmed, bold_text),
         footer_cmd("a", "Add", dimmed, bold_text),
+        footer_cmd("Space", "Select", dimmed, bold_text),
         footer_cmd("r", "Remove", dimmed, bold_text),
         footer_cmd("R", "Sweep", dimmed, bold_text),
         footer_cmd("c", "Close", dimmed, bold_text),
@@ -956,6 +973,9 @@ fn render_worktree_footer_normal(f: &mut Frame, app: &App, area: Rect) {
         footer_toggle("s", "Sort", sort, true, dimmed, bold_text, active_style),
         footer_cmd("p", "Project", dimmed, bold_text),
     ];
+    if !app.marked.is_empty() {
+        items.insert(4, footer_cmd("Esc", "Clear", dimmed, bold_text));
+    }
     if !app.worktree_filter_text.is_empty() {
         items.push(footer_cmd(
             "/",
