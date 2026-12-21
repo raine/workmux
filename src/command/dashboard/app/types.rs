@@ -4,11 +4,44 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
+use ratatui::layout::Rect;
+
 use crate::git::GitStatus;
 use crate::github::{BranchSummary, PrListEntry};
 use crate::workflow::types::WorktreeInfo;
 
 use super::super::diff::DiffView;
+
+/// A claim lasts for one dashboard session. Resizing or opening a modal
+/// can temporarily hide the tip without releasing the claim.
+pub enum ChasmTip {
+    Pending,
+    Active(Option<Rect>),
+    Retired,
+}
+
+impl ChasmTip {
+    pub fn place(&mut self, area: Option<Rect>, claim: impl FnOnce() -> bool) {
+        match self {
+            Self::Pending if area.is_some() => {
+                *self = if claim() {
+                    Self::Active(area)
+                } else {
+                    Self::Retired
+                };
+            }
+            Self::Active(current) => *current = area,
+            _ => {}
+        }
+    }
+
+    pub fn visible_area(&self) -> Option<Rect> {
+        match self {
+            Self::Active(area) => *area,
+            _ => None,
+        }
+    }
+}
 
 /// Unified event type for the dashboard event loop.
 /// All background threads and the input thread send events through a single channel.
@@ -55,7 +88,6 @@ pub struct SweepOutcome {
 }
 
 use clap::ValueEnum;
-use ratatui::layout::Rect;
 
 /// Which tab is active in the dashboard
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, ValueEnum)]

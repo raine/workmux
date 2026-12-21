@@ -4,18 +4,20 @@ use ansi_to_tui::IntoText;
 use ratatui::{
     Frame,
     layout::{Constraint, Flex, Layout, Rect},
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span, Text},
     widgets::{Block, Cell, Paragraph, Row, Table},
 };
 use std::collections::{BTreeMap, HashSet};
 
 use crate::agent_display::strip_oc_title_prefix;
-use crate::config::AgentColumn;
+use crate::config::{AgentColumn, ThemeMode};
 
-use super::super::app::{App, DashboardTab};
+use super::super::app::{App, ChasmTip, DashboardTab};
+use super::super::keymap::Context;
 use super::super::layout::{
-    FOOTER_HELP_WIDTH, dashboard_content_areas, dashboard_outer_areas, remote_tip_footer,
+    FOOTER_HELP_WIDTH, chasm_tip_area, dashboard_content_areas, dashboard_outer_areas,
+    remote_tip_footer,
 };
 use super::format;
 use super::format::{format_git_status, format_pr_status, truncate};
@@ -23,7 +25,7 @@ use super::theme::ThemePalette;
 use super::worktree::{render_worktree_preview, render_worktree_table};
 
 /// Render the tab header line showing Agents | Worktrees with active tab highlighted.
-fn render_tab_header(f: &mut Frame, app: &App, area: Rect) {
+fn render_tab_header(f: &mut Frame, app: &mut App, area: Rect, has_modal: bool) {
     let active_style = Style::default()
         .fg(app.palette.header)
         .add_modifier(Modifier::BOLD);
@@ -63,11 +65,47 @@ fn render_tab_header(f: &mut Frame, app: &App, area: Rect) {
         rule_style,
     ));
 
-    f.render_widget(Paragraph::new(vec![Line::from(tabs_spans), rule]), area);
+    let tabs = Line::from(tabs_spans);
+    let tabs_width = tabs.width();
+    f.render_widget(Paragraph::new(vec![tabs, rule]), area);
+    if matches!(app.chasm_tip, ChasmTip::Retired) {
+        return;
+    }
+    let slot = match app.keymap_context() {
+        Context::DashboardNormal | Context::WorktreeNormal if !has_modal => {
+            chasm_tip_area(area, tabs_width)
+        }
+        _ => None,
+    };
+    app.chasm_tip.place(slot, crate::tips::claim_chasm_tip);
+    if let Some(slot) = app.chasm_tip.visible_area() {
+        f.render_widget(
+            Paragraph::new(chasm_tip_line(&app.palette, app.theme_mode)),
+            slot,
+        );
+    }
+}
+
+fn chasm_tip_line(p: &ThemePalette, mode: ThemeMode) -> Line<'static> {
+    let mint = match mode {
+        ThemeMode::Dark => Color::Rgb(0x83, 0xf5, 0xc5),
+        ThemeMode::Light => Color::Rgb(0x00, 0x84, 0x5d),
+    };
+    let dim = Style::default().fg(p.dimmed);
+    let bold = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
+    let mut spans = vec![
+        Span::styled("From the workmux author · ", dim),
+        Span::styled("chasm", bold.fg(mint)),
+        Span::raw("  "),
+    ];
+    spans.extend(footer_cmd("g", "GitHub", dim, bold));
+    spans.push(Span::raw("  "));
+    spans.extend(footer_cmd("x", "Hide", dim, bold));
+    Line::from(spans)
 }
 
 /// Render the dashboard view (table + preview + footer).
-pub fn render_dashboard(f: &mut Frame, app: &mut App) {
+pub fn render_dashboard(f: &mut Frame, app: &mut App, has_modal: bool) {
     let area = f.area();
 
     // Check if backend supports preview
@@ -84,7 +122,7 @@ pub fn render_dashboard(f: &mut Frame, app: &mut App) {
     );
 
     // Tab header
-    render_tab_header(f, app, tab_area);
+    render_tab_header(f, app, tab_area, has_modal);
 
     // Table (agents or worktrees based on active tab)
     match app.active_tab {
@@ -977,7 +1015,7 @@ mod tests {
     use ratatui::widgets::TableState;
 
     use super::*;
-    use crate::config::{ThemeConfig, ThemeMode};
+    use crate::config::ThemeConfig;
 
     fn palette() -> ThemePalette {
         ThemePalette::from_config(&ThemeConfig::default(), ThemeMode::Dark)
@@ -1091,6 +1129,46 @@ mod tests {
     }
 
     const TIP: &str = "New: remote servers  g Guide  x Hide │ ? Help ";
+
+    #[test]
+    fn chasm_tip_waits_for_room_and_claims_only_once_per_session() {
+        let mut tip = ChasmTip::Pending;
+        let narrow = Rect::new(0, 0, 72, 2);
+        let wide = Rect::new(0, 0, 100, 2);
+        tip.place(chasm_tip_area(narrow, 20), || panic!("too narrow"));
+        assert!(tip.visible_area().is_none());
+        assert!(chasm_tip_area(wide, 48).is_none());
+        let slot = chasm_tip_area(wide, 20);
+        tip.place(slot, || true);
+        assert_eq!(tip.visible_area(), Some(Rect::new(49, 0, 49, 1)));
+        tip.place(None, || panic!("temporarily hidden"));
+        assert!(tip.visible_area().is_none());
+        tip.place(slot, || panic!("already claimed"));
+        assert_eq!(tip.visible_area(), slot);
+        let mut later = ChasmTip::Pending;
+        later.place(slot, || false);
+        later.place(slot, || panic!("retired"));
+        assert!(later.visible_area().is_none());
+    }
+
+    #[test]
+    fn chasm_tip_columns_match_its_text() {
+        use super::super::super::layout::{
+            CHASM_HIDE_COLUMNS, CHASM_LINK_COLUMNS, CHASM_TIP_WIDTH,
+        };
+        let line = chasm_tip_line(&palette(), ThemeMode::Dark);
+        assert_eq!(line.width() as u16, CHASM_TIP_WIDTH);
+        assert_eq!(line.spans[1].style.fg, Some(Color::Rgb(0x83, 0xf5, 0xc5)));
+        let text = line.to_string();
+        let columns = |range: std::ops::Range<u16>| {
+            text.chars()
+                .skip(range.start as usize)
+                .take(range.len())
+                .collect::<String>()
+        };
+        assert_eq!(columns(CHASM_LINK_COLUMNS), "chasm  g GitHub");
+        assert_eq!(columns(CHASM_HIDE_COLUMNS), "x Hide");
+    }
 
     #[test]
     fn remote_tip_renders_between_hints_and_help() {

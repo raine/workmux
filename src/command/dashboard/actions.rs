@@ -34,8 +34,6 @@ pub enum Action {
     IncreasePreviewSize,
     DecreasePreviewSize,
     LoadWipDiff,
-    OpenRemoteGuide,
-    DismissRemoteTip,
     SendCommitDashboard,
     TriggerMergeDashboard,
     KillSelected,
@@ -65,6 +63,8 @@ pub enum Action {
     ExitPatchMode,
 
     // Shared (both tabs)
+    OpenTip,
+    DismissTip,
     OpenPr,
     OpenPrChecks,
 
@@ -231,12 +231,12 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             app.kill_selected();
             false
         }
-        Action::OpenRemoteGuide => {
-            app.open_remote_guide();
+        Action::OpenTip => {
+            app.open_tip();
             false
         }
-        Action::DismissRemoteTip => {
-            app.dismiss_remote_tip();
+        Action::DismissTip => {
+            app.dismiss_tip();
             false
         }
 

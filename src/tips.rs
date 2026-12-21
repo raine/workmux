@@ -9,6 +9,21 @@ use crate::state::store::get_state_dir;
 /// Guide linked from the remote servers tip and notice.
 pub const REMOTE_GUIDE_URL: &str = "https://workmux.dev/guide/remote/";
 
+pub const CHASM_URL: &str = "https://github.com/raine/chasm";
+
+/// Claim the first dashboard that has room to display the announcement.
+/// A separate marker keeps concurrent dashboards and updates to tips.json
+/// from showing it twice. If state can't be saved, skip the announcement.
+pub fn claim_chasm_tip() -> bool {
+    get_state_dir().is_ok_and(|dir| claim_chasm_tip_in(&dir))
+}
+
+fn claim_chasm_tip_in(dir: &std::path::Path) -> bool {
+    fs::create_dir_all(dir)
+        .and_then(|()| fs::File::create_new(dir.join("chasm-tip-shown")))
+        .is_ok()
+}
+
 /// Dashboard opens that show the remote servers tip before it retires.
 const REMOTE_TIP_MAX_VIEWS: u32 = 5;
 
@@ -142,6 +157,16 @@ mod tests {
         let mut state = TipsState::default();
         assert!(take_remote_notice(&mut state, false));
         assert!(!take_remote_notice(&mut state, false));
+    }
+
+    #[test]
+    fn only_one_dashboard_can_claim_the_chasm_tip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("workmux");
+        assert!(claim_chasm_tip_in(&dir));
+        fs::write(dir.join("tips.json"), "{}").unwrap();
+        assert!(!claim_chasm_tip_in(&dir));
+        assert!(!claim_chasm_tip_in(&dir.join("tips.json")));
     }
 
     #[test]

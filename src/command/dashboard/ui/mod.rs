@@ -38,13 +38,6 @@ pub use self::help::{
 pub fn ui(f: &mut Frame, app: &mut App) {
     app.terminal_area = f.area();
 
-    // Render either dashboard or diff view based on view mode
-    match &mut app.view_mode {
-        ViewMode::Dashboard => render_dashboard(f, app),
-        ViewMode::Diff(diff_view) => render_diff_view(f, diff_view, &app.palette),
-    }
-
-    // Render overlays on top
     let has_modal = app.sweep_progress.is_some()
         || app.show_help
         || app.pending_kill_pane_id.is_some()
@@ -55,6 +48,11 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         || app.pending_add_worktree.is_some()
         || app.pending_command_palette.is_some()
         || app.pending_row_context.is_some();
+
+    match &mut app.view_mode {
+        ViewMode::Dashboard => render_dashboard(f, app, has_modal),
+        ViewMode::Diff(diff_view) => render_diff_view(f, diff_view, &app.palette),
+    }
 
     if has_modal {
         dim_buffer(f);

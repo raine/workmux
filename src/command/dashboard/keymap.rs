@@ -20,6 +20,14 @@ pub enum Context {
 
 /// Map a key event to an action for the given context.
 pub fn action_for_key(ctx: Context, key: KeyEvent, exit_key: InputExitKey) -> Option<Action> {
+    if matches!(ctx, Context::DashboardNormal | Context::WorktreeNormal) && key.modifiers.is_empty()
+    {
+        match key.code {
+            KeyCode::Char('g') => return Some(Action::OpenTip),
+            KeyCode::Char('x') => return Some(Action::DismissTip),
+            _ => {}
+        }
+    }
     match ctx {
         Context::DashboardNormal => dashboard_normal_key(key),
         Context::DashboardInput => dashboard_input_key(key, exit_key),
@@ -67,9 +75,6 @@ fn dashboard_normal_key(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('o') => Some(Action::OpenPr),
         KeyCode::Char('O') => Some(Action::OpenPrChecks),
         KeyCode::Char('b') => Some(Action::ShowBaseBranchPicker),
-        // Act only while the remote servers footer tip is on screen.
-        KeyCode::Char('g') => Some(Action::OpenRemoteGuide),
-        KeyCode::Char('x') => Some(Action::DismissRemoteTip),
         KeyCode::Char('X') => Some(Action::KillSelected),
         KeyCode::Char('r') => Some(Action::RemoveSelectedWorktree),
         KeyCode::Char('R') => Some(Action::StartSweep),
@@ -314,19 +319,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn remote_tip_keys_belong_to_the_agents_view() {
+    fn tip_keys_only_apply_in_normal_mode() {
         let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
-        assert_eq!(
-            dashboard_normal_key(key('g')),
-            Some(Action::OpenRemoteGuide)
-        );
-        assert_eq!(
-            dashboard_normal_key(key('x')),
-            Some(Action::DismissRemoteTip)
-        );
+        for ctx in [Context::DashboardNormal, Context::WorktreeNormal] {
+            assert_eq!(
+                action_for_key(ctx, key('g'), InputExitKey::Escape),
+                Some(Action::OpenTip)
+            );
+            assert_eq!(
+                action_for_key(ctx, key('x'), InputExitKey::Escape),
+                Some(Action::DismissTip)
+            );
+        }
+        for ctx in [Context::DashboardFilter, Context::WorktreeFilter] {
+            assert_eq!(
+                action_for_key(ctx, key('g'), InputExitKey::Escape),
+                Some(Action::FilterAppendChar('g'))
+            );
+        }
         assert_eq!(dashboard_normal_key(key('X')), Some(Action::KillSelected));
-        assert_eq!(worktree_normal_key(key('g')), None);
-        assert_eq!(worktree_normal_key(key('x')), None);
     }
 
     #[test]

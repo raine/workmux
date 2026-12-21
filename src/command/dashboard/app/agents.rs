@@ -10,7 +10,7 @@ use ratatui::style::Style;
 use crate::github::{CheckSummary, PrSummary};
 use crate::multiplexer::{AgentPane, AgentStatus, RemoteAgent};
 
-use super::DashboardTab;
+use super::{ChasmTip, DashboardTab};
 
 use super::super::agent;
 use super::super::ansi;
@@ -689,20 +689,23 @@ impl App {
         }
     }
 
-    /// Open the remote servers guide and retire the tip. When no browser
-    /// opens, the tip stays and the footer shows the address instead. Does
-    /// nothing unless the tip is on screen.
-    pub fn open_remote_guide(&mut self) {
-        if super::super::mouse::visible_remote_tip_footer(self).is_none() {
+    /// Only the visible tip owns the shortcut. Leave it available for
+    /// another attempt if the browser cannot be launched.
+    pub fn open_tip(&mut self) {
+        let chasm = self.chasm_tip.visible_area().is_some();
+        let url = if chasm {
+            crate::tips::CHASM_URL
+        } else if super::super::mouse::visible_remote_tip_footer(self).is_some() {
+            crate::tips::REMOTE_GUIDE_URL
+        } else {
             return;
-        }
-        let url = crate::tips::REMOTE_GUIDE_URL;
+        };
         let message = match open_url(url) {
             Ok(()) => {
-                self.show_remote_tip = false;
-                crate::tips::dismiss_remote_tip();
+                self.dismiss_tip();
                 format!("Opened {url}")
             }
+            Err(e) if chasm => format!("Failed to open browser: {e}. {url}"),
             Err(e) => format!("Failed to open browser: {e}. Guide: {url}"),
         };
         self.status_message = Some((message, std::time::Instant::now()));
@@ -717,9 +720,11 @@ impl App {
         }
     }
 
-    /// Hide the remote servers tip for good. Does nothing unless the tip is
-    /// on screen.
-    pub fn dismiss_remote_tip(&mut self) {
+    pub fn dismiss_tip(&mut self) {
+        if self.chasm_tip.visible_area().is_some() {
+            self.chasm_tip = ChasmTip::Retired;
+            return;
+        }
         if super::super::mouse::visible_remote_tip_footer(self).is_none() {
             return;
         }

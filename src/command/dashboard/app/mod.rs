@@ -173,6 +173,7 @@ pub struct App {
     pub show_remote_tip: bool,
     /// Whether this session has counted a drawn remote servers tip.
     remote_tip_counted: bool,
+    pub chasm_tip: ChasmTip,
     /// Pane IDs of agents detected as interrupted by the sidebar daemon.
     pub interrupted_pane_ids: std::collections::HashSet<String>,
     /// Pending command palette state (shown in command palette modal)
@@ -246,6 +247,14 @@ impl App {
         let hide_stale = load_hide_stale();
         let last_pane_id = load_last_pane_id();
         let show_remote_tip = should_show_remote_tip(mux.as_ref(), &config);
+        let chasm_tip = if show_remote_tip
+            || crate::remote::node::operation::in_session()
+            || crate::sandbox::guest::is_sandbox_guest()
+        {
+            ChasmTip::Retired
+        } else {
+            ChasmTip::Pending
+        };
 
         let mut app = Self {
             terminal_area: Rect::default(),
@@ -321,6 +330,7 @@ impl App {
             status_message: None,
             show_remote_tip,
             remote_tip_counted: false,
+            chasm_tip,
             interrupted_pane_ids: std::collections::HashSet::new(),
             pending_command_palette: None,
             pending_row_context: None,
