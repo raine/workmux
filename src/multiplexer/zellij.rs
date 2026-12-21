@@ -34,8 +34,8 @@ pub struct ZellijBackend {
 struct ZellijCaps {
     /// `new-tab --no-focus`
     new_tab_no_focus: bool,
-    /// `new-pane --tab-id` and `--no-focus` (both are required; 0.44.x has only `--tab-id`)
-    new_pane_tab_id: bool,
+    /// With --no-focus, Zellij splits relative to ZELLIJ_PANE_ID.
+    new_pane_no_focus: bool,
 }
 
 /// Info about a pane from `zellij action list-panes --json --all`
@@ -433,10 +433,6 @@ fn should_restore_tab(active: Option<u32>, previous: u32, touched: u32) -> bool 
     touched != previous && active == Some(touched)
 }
 
-fn new_pane_help_supports_tab_targeting(help: &str) -> bool {
-    help_lists_flag(help, "--tab-id") && help_lists_flag(help, "--no-focus")
-}
-
 /// Whether `--help` output of a zellij action lists `flag`.
 fn help_lists_flag(help: &str, flag: &str) -> bool {
     help.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
@@ -447,29 +443,20 @@ fn as_strs(args: &[String]) -> Vec<&str> {
     args.iter().map(String::as_str).collect()
 }
 
-/// How `split_pane` reaches its target pane.
-#[derive(Debug, PartialEq, Eq)]
-struct SplitPlan {
-    /// Pass `--tab-id` to `new-pane` (splits the tab's focused pane, no tab switch).
-    tab_targeted: bool,
-    /// Activate the target's tab first.
-    go_to_tab: bool,
-    /// Run `focus-pane-id` on the target before splitting.
-    focus_pane: bool,
-}
-
-fn plan_split(
-    tab_inactive: bool,
-    supports_tab_id: bool,
-    focused_in_tab: Option<u32>,
-    target: Option<u32>,
-) -> SplitPlan {
-    let tab_targeted = tab_inactive && supports_tab_id;
-    SplitPlan {
-        tab_targeted,
-        go_to_tab: !tab_targeted,
-        focus_pane: !tab_targeted || focused_in_tab != target,
+/// A focus-relative split is ambiguous when attached clients disagree.
+fn client_pane(clients: &str) -> Result<&str> {
+    let mut rows = clients
+        .lines()
+        .skip(1)
+        .filter(|line| !line.trim().is_empty());
+    let pane = rows
+        .next()
+        .and_then(|row| row.split_whitespace().nth(1))
+        .context("No connected Zellij client to split a pane for")?;
+    if rows.any(|row| row.split_whitespace().nth(1) != Some(pane)) {
+        bail!("Cannot target a Zellij split while clients focus different panes");
     }
+    Ok(pane)
 }
 
 fn new_tab_args(name: &str, cwd: &str, no_focus: bool) -> Vec<String> {
@@ -482,11 +469,10 @@ fn new_tab_args(name: &str, cwd: &str, no_focus: bool) -> Vec<String> {
 }
 
 /// Arguments for `new-pane` up to (not including) the `-- command` part.
-/// `tab_id` targets a (possibly inactive) tab without changing focus.
-fn new_pane_args(direction: &SplitDirection, cwd: &str, tab_id: Option<u32>) -> Vec<String> {
+fn new_pane_args(direction: &SplitDirection, cwd: &str, no_focus: bool) -> Vec<String> {
     let mut args: Vec<String> = ["action", "new-pane"].map(String::from).into();
-    if let Some(tab_id) = tab_id {
-        args.extend(["--tab-id".into(), tab_id.to_string(), "--no-focus".into()]);
+    if no_focus {
+        args.push("--no-focus".into());
     }
     args.extend(
         zellij_new_pane_direction_args(direction)
@@ -529,17 +515,17 @@ impl ZellijBackend {
             };
             ZellijCaps {
                 new_tab_no_focus: help_lists_flag(&help("new-tab"), "--no-focus"),
-                new_pane_tab_id: new_pane_help_supports_tab_targeting(&help("new-pane")),
+                new_pane_no_focus: help_lists_flag(&help("new-pane"), "--no-focus"),
             }
         })
     }
 
-    fn active_tab_id(&self) -> Option<u32> {
-        self.list_tabs()
-            .ok()?
+    fn active_tab_id(&self) -> Result<u32> {
+        self.list_tabs()?
             .into_iter()
             .find(|t| t.active)
             .map(|t| t.tab_id)
+            .context("No active Zellij tab")
     }
 
     /// Best-effort: return focus to `previous` if a step left `touched` (the
@@ -547,17 +533,32 @@ impl ZellijBackend {
     /// to meanwhile is left alone.
     fn restore_active_tab(&self, previous: Option<u32>, touched: u32) {
         let Some(previous) = previous else { return };
-        if should_restore_tab(self.active_tab_id(), previous, touched)
+        if should_restore_tab(self.active_tab_id().ok(), previous, touched)
             && let Err(e) = self.go_to_tab_by_id(previous)
         {
             warn!("Zellij: failed to restore focus to tab {previous}: {e:#}");
         }
     }
 
-    fn restore_after_split(&self, previous: Option<u32>, target_tab: Option<u32>) {
-        if let Some(target_tab) = target_tab {
-            self.restore_active_tab(previous, target_tab);
+    /// focus-pane-id can focus a CLI client while new-pane splits the
+    /// attached client's pane. Check the latter directly before splitting.
+    fn focus_for_split(&self, tab: u32, target: &str, pane_count: usize) -> Result<()> {
+        for step in 0..pane_count {
+            let clients = self
+                .command()
+                .args(&["action", "list-clients"])
+                .run_and_capture_stdout()?;
+            if self.active_tab_id()? != tab {
+                bail!("Zellij tab changed before splitting {target}");
+            }
+            if client_pane(&clients)? == target {
+                return Ok(());
+            }
+            if step + 1 < pane_count {
+                self.command().args(&["action", "focus-next-pane"]).run()?;
+            }
         }
+        bail!("Could not focus Zellij pane {target} before splitting")
     }
 
     fn command(&self) -> Cmd<'_> {
@@ -1038,27 +1039,26 @@ impl ZellijBackend {
 }
 
 impl ZellijBackend {
-    /// Run `new-pane` relative to the currently focused pane (of the active
-    /// tab, or of `tab_id` when given) and return the new pane id.
-    fn split_focused_pane(
+    fn create_split(
         &self,
         direction: &SplitDirection,
         cwd: &Path,
         command: Option<&str>,
-        target_tab_id: Option<u32>,
-        tab_id: Option<u32>,
+        target_tab_id: u32,
+        target: Option<u32>,
+        panes_before: &[PaneInfo],
     ) -> Result<String> {
-        let panes_before = self
-            .list_panes()
-            .context("Failed to list zellij panes before split")?;
-        let before_ids = terminal_pane_ids_in_tab(&panes_before, target_tab_id);
-
-        let cwd_str = cwd
-            .to_str()
-            .ok_or_else(|| anyhow!("Path contains non-UTF8 characters"))?;
-
-        let pane_args = new_pane_args(direction, cwd_str, tab_id);
+        let before_ids = terminal_pane_ids_in_tab(panes_before, Some(target_tab_id));
+        let cwd_str = cwd.to_str().context("Path contains non-UTF8 characters")?;
+        let pane_args = new_pane_args(direction, cwd_str, target.is_some());
         let mut cmd = self.command().args(&as_strs(&pane_args));
+        // With --no-focus, Zellij uses the calling pane as the split
+        // origin. --tab-id overrides it and can split a different pane.
+        let origin;
+        if let Some(id) = target {
+            origin = id.to_string();
+            cmd = cmd.env("ZELLIJ_PANE_ID", &origin);
+        }
 
         // Pass command inline via -- syntax (runs as `sh -c 'script'`)
         if let Some(script) = command {
@@ -1085,9 +1085,12 @@ impl ZellijBackend {
             let panes_after = self
                 .list_panes()
                 .context("Failed to list zellij panes after split")?;
-            if let Some(pane_id) =
-                find_created_terminal_pane_id(&before_ids, &panes_after, target_tab_id, command)
-            {
+            if let Some(pane_id) = find_created_terminal_pane_id(
+                &before_ids,
+                &panes_after,
+                Some(target_tab_id),
+                command,
+            ) {
                 return Ok(pane_id);
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -1241,15 +1244,12 @@ impl Multiplexer for ZellijBackend {
         // after_window is a zellij tab id (see resolve_window_placement_target)
         let anchor_id = params.after_window.and_then(|w| w.parse::<u32>().ok());
 
-        // Background creation: remember the active tab so it can be restored
-        // if zellij steals focus. Without `new-tab --no-focus` (old zellij)
-        // the new tab is focused and focus is restored below.
-        let previous_tab = if params.focus {
-            None
-        } else {
-            self.active_tab_id()
-        };
         let no_focus = !params.focus && self.caps().new_tab_no_focus;
+        let previous_tab = if !params.focus && !no_focus {
+            Some(self.active_tab_id()?)
+        } else {
+            None
+        };
 
         // new-tab returns tab_id on stdout; it auto-focuses unless --no-focus
         let tab_id_str = self
@@ -1271,19 +1271,12 @@ impl Multiplexer for ZellijBackend {
             self.move_tab_after(tab_id, anchor_id);
         }
 
-        // Find the initial pane in the new tab by tab_id
-        let panes = self.list_panes();
-        let pane = panes.as_ref().ok().and_then(|panes| {
-            panes
-                .iter()
-                .find(|p| !p.is_plugin && p.tab_id == Some(tab_id))
-        });
-
-        if !params.focus {
-            self.restore_active_tab(previous_tab, tab_id);
-        }
-
-        let pane = pane.ok_or_else(|| anyhow!("No terminal pane found in new tab {}", tab_id))?;
+        self.restore_active_tab(previous_tab, tab_id);
+        let panes = self.list_panes()?;
+        let pane = panes
+            .iter()
+            .find(|p| !p.is_plugin && p.tab_id == Some(tab_id))
+            .ok_or_else(|| anyhow!("No terminal pane found in new tab {}", tab_id))?;
 
         Ok(format!("terminal_{}", pane.id))
     }
@@ -1692,67 +1685,30 @@ impl Multiplexer for ZellijBackend {
         _percentage: Option<u8>,
         command: Option<&str>,
     ) -> Result<String> {
-        let target_numeric = Some(
-            parse_pane_id(target_pane_id)
-                .ok_or_else(|| anyhow!("Invalid pane_id: {}", target_pane_id))?,
-        );
+        let target = parse_pane_id(target_pane_id)
+            .ok_or_else(|| anyhow!("Invalid pane_id: {}", target_pane_id))?;
         let panes = self.list_panes()?;
-        let target_tab_id = panes
+        let tab = panes
             .iter()
-            .find(|p| Some(p.id) == target_numeric && !p.is_plugin)
-            .and_then(|p| p.tab_id);
-
-        // A split in an inactive tab must not activate it. With
-        // `new-pane --tab-id --no-focus` the split goes to the tab's focused
-        // pane without activating the tab. Any other target needs
-        // `focus-pane-id`, which activates its tab, so focus is restored after.
-        // Tab activity and the tab's focused pane are read live, never cached.
-        let active_tab = self.active_tab_id();
-        let tab_inactive = target_tab_id.is_some() && active_tab != target_tab_id;
-        let tab_targetable = tab_inactive && self.caps().new_pane_tab_id;
-        let focused_in_tab = target_tab_id.filter(|_| tab_targetable).and_then(|tab| {
-            panes.iter().find_map(|p| {
-                (!p.is_plugin && !p.is_floating && p.tab_id == Some(tab) && p.is_focused)
-                    .then_some(p.id)
-            })
-        });
-        let plan = plan_split(tab_inactive, tab_targetable, focused_in_tab, target_numeric);
-        let previous_tab = if tab_inactive { active_tab } else { None };
-
-        if plan.go_to_tab
-            && let Some(tab_id) = target_tab_id
-        {
-            self.go_to_tab_by_id(tab_id)?;
+            .find(|p| p.id == target && !p.is_plugin)
+            .and_then(|p| p.tab_id)
+            .with_context(|| format!("No Zellij tab for pane {target_pane_id}"))?;
+        let active = self.active_tab_id()?;
+        if active != tab && self.caps().new_pane_no_focus {
+            return self.create_split(direction, cwd, command, tab, Some(target), &panes);
         }
 
-        if plan.focus_pane
-            && let Err(err) = self.focus_pane_by_id(target_pane_id)
-        {
-            if plan.tab_targeted {
-                // `new-pane --tab-id` would split the tab's focused pane, not the target.
-                self.restore_after_split(previous_tab, target_tab_id);
-                return Err(err).with_context(|| {
-                    format!(
-                        "Failed to focus pane {target_pane_id} in background tab before splitting"
-                    )
-                });
+        let result = (|| {
+            if active != tab {
+                self.go_to_tab_by_id(tab)?;
             }
-            debug!(
-                target_pane_id,
-                error = %err,
-                "split_pane: failed to focus target pane, falling back to zellij's current focus"
-            );
+            let count = panes.iter().filter(|p| p.tab_id == Some(tab)).count();
+            self.focus_for_split(tab, target_pane_id, count)?;
+            self.create_split(direction, cwd, command, tab, None, &panes)
+        })();
+        if active != tab {
+            self.restore_active_tab(Some(active), tab);
         }
-
-        let result = self.split_focused_pane(
-            direction,
-            cwd,
-            command,
-            target_tab_id,
-            plan.tab_targeted.then_some(target_tab_id).flatten(),
-        );
-
-        self.restore_after_split(previous_tab, target_tab_id);
         result
     }
 
@@ -1835,49 +1791,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plan_split_active_tab_focuses_pane_in_place() {
-        let plan = plan_split(false, true, Some(1), Some(1));
+    fn split_uses_attached_client_pane_even_with_spaces_in_command() {
+        let clients = "CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_4 bash -l";
+        assert_eq!(client_pane(clients).unwrap(), "terminal_4");
         assert_eq!(
-            plan,
-            SplitPlan {
-                tab_targeted: false,
-                go_to_tab: true,
-                focus_pane: true
-            }
+            client_pane(&format!("{clients}\n2 terminal_4 sh")).unwrap(),
+            "terminal_4"
         );
-    }
-
-    #[test]
-    fn plan_split_inactive_tab_targets_focused_pane_without_focus() {
-        let plan = plan_split(true, true, Some(1), Some(1));
-        assert_eq!(
-            plan,
-            SplitPlan {
-                tab_targeted: true,
-                go_to_tab: false,
-                focus_pane: false
-            }
-        );
-    }
-
-    #[test]
-    fn plan_split_inactive_tab_other_pane_needs_focus() {
-        let plan = plan_split(true, true, Some(1), Some(2));
-        assert!(plan.tab_targeted && !plan.go_to_tab && plan.focus_pane);
-        assert!(plan_split(true, true, None, Some(2)).focus_pane);
-    }
-
-    #[test]
-    fn plan_split_without_tab_id_support_activates_tab() {
-        let plan = plan_split(true, false, Some(1), Some(1));
-        assert_eq!(
-            plan,
-            SplitPlan {
-                tab_targeted: false,
-                go_to_tab: true,
-                focus_pane: true
-            }
-        );
+        assert!(client_pane(&format!("{clients}\n2 terminal_5 sh")).is_err());
+        assert!(client_pane("CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND").is_err());
     }
 
     #[test]
@@ -1886,16 +1808,6 @@ mod tests {
         assert!(!should_restore_tab(Some(7), 1, 5));
         assert!(!should_restore_tab(None, 1, 5));
         assert!(!should_restore_tab(Some(1), 1, 1));
-    }
-
-    #[test]
-    fn new_pane_probe_requires_both_flags() {
-        let v044 =
-            "      --tab-id <TAB_ID>  Tab to open the pane in\n      --cwd <CWD>  Working dir";
-        assert!(!new_pane_help_supports_tab_targeting(v044));
-        let v045 = format!("{v044}\n      --no-focus  Do not focus the pane");
-        assert!(new_pane_help_supports_tab_targeting(&v045));
-        assert!(!new_pane_help_supports_tab_targeting("      --no-focus"));
     }
 
     #[test]
@@ -1928,14 +1840,12 @@ mod tests {
     }
 
     #[test]
-    fn new_pane_args_target_tab_without_focus() {
+    fn new_pane_args_preserve_calling_pane_without_focus() {
         assert_eq!(
-            new_pane_args(&SplitDirection::Horizontal, "/w", Some(7)),
+            new_pane_args(&SplitDirection::Horizontal, "/w", true),
             [
                 "action",
                 "new-pane",
-                "--tab-id",
-                "7",
                 "--no-focus",
                 "--direction",
                 "right",
@@ -1944,7 +1854,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            new_pane_args(&SplitDirection::Stacked, "/w", None),
+            new_pane_args(&SplitDirection::Stacked, "/w", false),
             ["action", "new-pane", "--stacked", "--cwd", "/w"]
         );
     }

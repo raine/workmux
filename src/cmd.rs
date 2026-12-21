@@ -9,6 +9,7 @@ pub struct Cmd<'a> {
     command: &'a str,
     args: Vec<&'a str>,
     workdir: Option<&'a Path>,
+    env: Vec<(&'a str, &'a str)>,
     env_remove: Vec<&'a str>,
 }
 
@@ -19,6 +20,7 @@ impl<'a> Cmd<'a> {
             command,
             args: Vec::new(),
             workdir: None,
+            env: Vec::new(),
             env_remove: Vec::new(),
         }
     }
@@ -41,6 +43,11 @@ impl<'a> Cmd<'a> {
         self
     }
 
+    pub fn env(mut self, key: &'a str, value: &'a str) -> Self {
+        self.env.push((key, value));
+        self
+    }
+
     /// Remove an environment variable from the command's environment
     pub fn env_remove(mut self, key: &'a str) -> Self {
         self.env_remove.push(key);
@@ -54,6 +61,7 @@ impl<'a> Cmd<'a> {
             command,
             args,
             workdir,
+            env,
             env_remove,
         } = self;
         let workdir_display = workdir.map(|p| p.display().to_string());
@@ -69,6 +77,7 @@ impl<'a> Cmd<'a> {
             }
             command
         };
+        cmd.envs(env);
         for key in env_remove {
             cmd.env_remove(key);
         }
@@ -109,6 +118,7 @@ impl<'a> Cmd<'a> {
             command,
             args,
             workdir,
+            env,
             env_remove,
         } = self;
         let workdir_display = workdir.map(|p| p.display().to_string());
@@ -123,6 +133,7 @@ impl<'a> Cmd<'a> {
             }
             command
         };
+        cmd.envs(env);
         for key in env_remove {
             cmd.env_remove(key);
         }
