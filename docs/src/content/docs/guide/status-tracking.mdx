@@ -39,7 +39,7 @@ doing.
 **Notes:**
 
 - **Copilot CLI**: 💬 waiting state requires Copilot CLI 1.0.18 or later
-- **Pi**: No 💬 waiting state
+- **Pi**: 💬 waiting state for extension dialogs requires Pi's `ui_prompt_start` and `ui_prompt_end` events (available in Pi 1.10.0)
 - **Codex**: Registration occurs when the first turn begins because its session hook is turn-bound
 - **Antigravity CLI (`agy`)**: No 💬 waiting state; registration occurs when agent execution begins
 - **Kiro**: Hooks support is messy: requires a custom agent since the default can't be edited
@@ -95,7 +95,8 @@ Restart pi for the extension to take effect.
 
 With a [pi-suba](https://github.com/raine/pi-suba) release that publishes activity
 snapshots, the parent stays working while either the parent or any delegated child
-is active. Waiting children do not count as active. When both the parent and all
+is active. An open extension dialog in the parent takes precedence and shows 💬.
+Waiting children do not count as active. When both the parent and all
 children are inactive, workmux reports done for a completed parent turn or clears
 the status for an aborted parent turn. Resuming a child marks the parent working
 again, even without a new parent turn.
