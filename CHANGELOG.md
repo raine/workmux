@@ -24,6 +24,16 @@ editUrl: https://github.com/raine/workmux/edit/main/CHANGELOG.md
 
 ## Unreleased
 
+**A note from the author**
+
+After 15 years of tmux, I've moved on, for now. I've been building [Chasm](https://github.com/raine/chasm), the spiritual successor to workmux. It's essentially what workmux would be if I had control over the multiplexer, the terminal and the agent UI.
+
+I've been using Chasm as my daily driver since December 11 and it's amazing. workmux is largely feature complete and since I'm no longer dogfooding it, I wouldn't expect many big new features going forward.
+
+- In the dashboard's Worktrees tab, press `Space` to select multiple clean worktrees and `r` to remove them together. The confirmation flags unmerged branches. Press `k` to keep all selected branches. ([#399](https://github.com/raine/workmux/issues/399))
+- Show GitLab merge request numbers and statuses in `workmux list --pr`. Use `--forge gitlab` for self-hosted instances. ([#397](https://github.com/raine/workmux/issues/397))
+- Rotate `workmux.log` at 10 MiB, keep one backup, and reduce log noise from frequent status checks. Set `log_level` in your global config to control verbosity. ([#402](https://github.com/raine/workmux/issues/402))
+- Pi 1.10.0 and later report waiting during extension dialogs, preventing `workmux send` from accidentally approving permission requests. Run `workmux setup` to update the Pi extension. ([#401](https://github.com/raine/workmux/issues/401))
 - Zellij 0.45 and later keep your current tab active when you use `add -b`, `open -b`, or `run` in another tab. On 0.44, workmux briefly switches tabs and tries to restore focus afterward. ([#400](https://github.com/raine/workmux/issues/400))
 
 ## v0.1.289 (2026-12-18)
