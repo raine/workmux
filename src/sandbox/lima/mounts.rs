@@ -205,6 +205,7 @@ fn agent_config_guest_subpath(agent: &str) -> Option<&'static str> {
     match agent {
         "claude" => Some(".claude"),
         "copilot" => Some(".copilot"),
+        "devin" => Some(".config/devin"),
         "gemini" => Some(".gemini"),
         "agy" => Some(".gemini/antigravity-cli"),
         "codex" => Some(".codex"),
@@ -595,9 +596,13 @@ mod tests {
     }
 
     #[test]
-    fn test_copilot_and_agy_mount_config_dirs() {
+    fn test_agents_mount_config_dirs() {
         let tmp = tempfile::tempdir().unwrap();
-        for (agent, subpath) in [("copilot", ".copilot"), ("agy", ".gemini/antigravity-cli")] {
+        for (agent, subpath) in [
+            ("copilot", ".copilot"),
+            ("agy", ".gemini/antigravity-cli"),
+            ("devin", ".config/devin"),
+        ] {
             let mounts = project_mounts_for_test(tmp.path(), "test-vm", agent);
             let host_path = agent_config_host_path(tmp.path(), agent);
             let mount = mounts

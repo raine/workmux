@@ -463,6 +463,17 @@ impl AgentProfile for DevinProfile {
     fn continue_flag(&self) -> Option<&'static str> {
         Some("--continue")
     }
+
+    fn skip_permissions_flag(&self) -> Option<&'static str> {
+        Some("--permission-mode dangerous")
+    }
+
+    fn flag_aliases(&self, flag: &str) -> &'static [&'static str] {
+        match flag {
+            "--permission-mode dangerous" => &["--permission-mode", "--permission-mode="],
+            _ => &[],
+        }
+    }
 }
 
 pub struct DefaultProfile;
@@ -676,7 +687,11 @@ impl AgentCommand {
             && options
                 .windows(tokens.len())
                 .any(|window| window == tokens.as_slice()))
-            || options.iter().any(|arg| aliases.contains(&arg.as_str()));
+            || options.iter().any(|arg| {
+                aliases
+                    .iter()
+                    .any(|alias| arg == alias || (alias.ends_with('=') && arg.starts_with(alias)))
+            });
         if !present {
             tokens.extend(std::mem::take(&mut self.args));
             self.args = tokens;
@@ -1007,6 +1022,29 @@ mod tests {
         assert_eq!(
             sandboxed(&ClaudeProfile, "claude --dangerously-skip-permissions"),
             "claude --dangerously-skip-permissions"
+        );
+    }
+
+    #[test]
+    fn devin_permission_mode_defaults_only_in_sandbox() {
+        assert_eq!(launched(&DevinProfile, "devin", false), "devin");
+        assert_eq!(
+            sandboxed(&DevinProfile, "devin"),
+            "devin --permission-mode dangerous"
+        );
+        for command in [
+            "devin --permission-mode dangerous",
+            "devin --permission-mode auto",
+        ] {
+            assert_eq!(sandboxed(&DevinProfile, command), command);
+        }
+        assert_eq!(
+            sandboxed(&DevinProfile, "devin --permission-mode=accept-edits"),
+            "devin '--permission-mode=accept-edits'"
+        );
+        assert_eq!(
+            sandboxed(&DevinProfile, "devin -- --permission-mode=auto"),
+            "devin --permission-mode dangerous -- '--permission-mode=auto'"
         );
     }
 
