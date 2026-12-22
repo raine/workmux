@@ -11,6 +11,7 @@ pub(super) mod resize;
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Result, anyhow};
+use tracing::debug;
 
 use crate::config::{Config, SidebarHeight, SidebarPosition, SidebarWidth};
 
@@ -523,20 +524,23 @@ pub(super) fn sync(tmux: &TmuxHost, window_id: Option<&str>) -> Result<()> {
         return Ok(());
     }
 
+    let result = sync_window(tmux, &scope, &target);
+    unless_window_gone(tmux, &target, result)
+}
+
+fn sync_window(tmux: &TmuxHost, scope: &SidebarScope, target: &str) -> Result<()> {
     // Session filter: skip windows not in a scoped session (or on lookup failure)
-    if !apply_scope_filter(tmux, &scope, &target) {
+    if !apply_scope_filter(tmux, scope, target) {
         return Ok(());
     }
 
     // Check if this window already has a sidebar
-    if find_sidebar_in_window(tmux, &target)? {
+    if find_sidebar_in_window(tmux, target)? {
         return Ok(());
     }
 
-    let (position, size) = get_sidebar_position_and_size(tmux, &target);
-    create_sidebar_in_window(tmux, &target, position, size)?;
-
-    Ok(())
+    let (position, size) = get_sidebar_position_and_size(tmux, target);
+    create_sidebar_in_window(tmux, target, position, size)
 }
 
 /// Reflow sidebar layout after a window resize (called by tmux hook).
@@ -554,18 +558,60 @@ pub(super) fn reflow(tmux: &TmuxHost, window_id: Option<&str>) -> Result<()> {
         return Ok(());
     }
 
+    let result = reflow_window(tmux, &scope, &target);
+    unless_window_gone(tmux, &target, result)
+}
+
+fn reflow_window(tmux: &TmuxHost, scope: &SidebarScope, target: &str) -> Result<()> {
     // Session filter: skip windows not in a scoped session (or on lookup failure)
-    if !apply_scope_filter(tmux, &scope, &target) {
+    if !apply_scope_filter(tmux, scope, target) {
         return Ok(());
     }
 
-    let Some(sidebar_pane_id) = panes::find_sidebar_pane_in_window(tmux, &target)? else {
+    let Some(sidebar_pane_id) = panes::find_sidebar_pane_in_window(tmux, target)? else {
         return Ok(());
     };
 
-    let (position, size) = get_sidebar_position_and_size(tmux, &target);
-    layout_tree::reflow_after_sidebar_add(tmux, &target, &sidebar_pane_id, position, size);
+    let (position, size) = get_sidebar_position_and_size(tmux, target);
+    layout_tree::reflow_after_sidebar_add(tmux, target, &sidebar_pane_id, position, size);
     Ok(())
+}
+
+/// Drop a hook command's failure when its window has closed meanwhile.
+///
+/// The hooks name their window when they fire, but `run-shell -b` runs them
+/// later, so a short-lived window can be gone by the time sync or reflow
+/// lists its panes or splits it. tmux shows a failed background command in
+/// view mode over the user's pane, so that race must not fail. The failure
+/// is dropped only when tmux, asked again, lists every window and the
+/// target is not among them. Any other failure is returned, including one
+/// where that listing fails.
+fn unless_window_gone(tmux: &TmuxHost, window_id: &str, result: Result<()>) -> Result<()> {
+    let Err(err) = result else {
+        return Ok(());
+    };
+    let listing = tmux
+        .cmd()
+        .args(&["list-windows", "-a", "-F", "#{window_id}"])
+        .run_and_capture_stdout()
+        .ok();
+    if window_missing_from(listing.as_deref(), window_id) {
+        debug!(window_id, error = %err, "sidebar: window closed before the hook reached it");
+        Ok(())
+    } else {
+        Err(err)
+    }
+}
+
+/// Whether a successful `list-windows -a` listing shows that `window_id`
+/// (a stable `@N` id, as the hooks pass) no longer exists. A target that is
+/// not such an id, or no listing at all, proves nothing.
+fn window_missing_from(listing: Option<&str>, window_id: &str) -> bool {
+    let is_window_id = window_id
+        .strip_prefix('@')
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    is_window_id
+        && listing.is_some_and(|listing| !listing.lines().any(|line| line.trim() == window_id))
 }
 
 /// What navigation needs from tmux: the caller's pane and window (even if
@@ -648,6 +694,29 @@ mod tests {
     fn empty_scope_with_enabled_flag_is_global() {
         assert_eq!(parse_scope("", true), SidebarScope::Global);
         assert_eq!(parse_scope("", false), SidebarScope::Off);
+    }
+
+    #[test]
+    fn a_window_missing_from_the_listing_is_gone() {
+        assert!(window_missing_from(Some("@0\n@3\n"), "@11"));
+        assert!(window_missing_from(Some(""), "@11"));
+    }
+
+    #[test]
+    fn a_listed_window_is_not_gone() {
+        assert!(!window_missing_from(Some("@0\n@11\n@12\n"), "@11"));
+    }
+
+    #[test]
+    fn no_listing_does_not_prove_a_window_gone() {
+        assert!(!window_missing_from(None, "@11"));
+    }
+
+    #[test]
+    fn only_stable_window_ids_can_be_proved_gone() {
+        for target in ["main:1", "@", "@1a", "%11", ""] {
+            assert!(!window_missing_from(Some("@0\n"), target), "{target}");
+        }
     }
 
     #[test]
