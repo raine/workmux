@@ -9,10 +9,10 @@ import tiles from "../../../../assets/screenshots/sidebar-tiles.webp";
 import grouped from "../../../../assets/screenshots/sidebar-grouped.webp";
 import topBar from "../../../../assets/screenshots/sidebar-top-bar.webp";
 
-The sidebar provides an always-visible agent overview pinned to the left or top
-edge of every tmux window, Zellij tab or Rex window. Unlike the dashboard, which
-is a full-screen TUI you open on demand, the sidebar stays on screen while you
-work.
+The sidebar provides an always-visible agent overview pinned to the left, right,
+top, or bottom edge of every tmux window, Zellij tab or Rex window. Unlike the
+dashboard, which is a full-screen TUI you open on demand, the sidebar stays on
+screen while you work.
 
 <div style="display: flex; justify-content: center; max-width: 45rem; margin: 1.5rem 0;">
 
@@ -42,9 +42,9 @@ workmux sidebar --position top  # Override configured placement for this toggle
 
 By default, the sidebar appears in all existing and newly created tmux windows
 across all sessions. Use `--session` to scope it to the current session only,
-leaving other sessions untouched. Use `--position left` or `--position top` to
-override the configured placement when enabling the sidebar. Running the command
-again disables it.
+leaving other sessions untouched. Use `--position left`, `--position right`,
+`--position top`, or `--position bottom` to override the configured placement
+when enabling the sidebar. Running the command again disables it.
 
 When the global sidebar is active, `workmux sidebar --session` hides it in the
 current tmux session only. Run it again to show the sidebar in that session
@@ -92,14 +92,14 @@ Configure the sidebar in your global `~/.config/workmux/config.yaml` or project
 stale_after: 5h # integer seconds or a duration such as 90m or 5h
 
 sidebar:
-  # Position: "left" (default) or "top"
+  # Position: "left" (default), "right", "top", or "bottom"
   position: left
 
-  # Left sidebar width: absolute columns or percentage of terminal width
+  # Vertical sidebar width (left/right): absolute columns or percentage of terminal width
   width: 40 # absolute columns
   # width: "15%"  # percentage of terminal width
 
-  # Layout mode for the left sidebar: "compact" or "tiles" (default)
+  # Layout mode for vertical sidebars (left/right): "compact" or "tiles" (default)
   layout: tiles
 
   # Enter focuses the pane by default. Use "select" to show its window while
@@ -121,13 +121,13 @@ sidebar:
   collapse_stale: true
 ```
 
-For a horizontal top bar:
+For a horizontal bar (`top` or `bottom`):
 
 ```yaml
 sidebar:
-  position: top
+  position: top # or "bottom"
 
-  # Top bar height in rows
+  # Horizontal bar height in rows
   height: 3
 
   horizontal:
@@ -150,16 +150,17 @@ sidebar:
 Width defaults to 10% of terminal width, clamped between 25 and 50 columns.
 When set explicitly, the clamp is removed (minimum 1 column). Widths above
 80 columns use the default width so tmux pane expansion recovers automatically.
-Height only applies to `position: top`; set it as a row count for the number of
-horizontal lines you want to show. Horizontal item width defaults to 24 columns
-and is clamped between 12 and 80. Position changes take effect the next time you
-toggle the sidebar off and on. Use `workmux sidebar --position top` or
-`--position left` to override the configured placement for that toggle.
+Height only applies to `position: top` and `position: bottom`; set it as a row
+count for the number of horizontal lines you want to show. Horizontal item width
+defaults to 24 columns and is clamped between 12 and 80. Position changes take
+effect the next time you toggle the sidebar off and on. Use
+`workmux sidebar --position bottom` (or `left`, `right`, `top`) to override the
+configured placement for that toggle.
 
 ## Layout modes
 
-The left sidebar supports two layout modes, toggled with `v` in the sidebar
-pane:
+The left and right sidebars support two layout modes, toggled with `v` in the
+sidebar pane:
 
 - **Tiles** (default): variable-height cards with status stripe
 - **Compact**: single line per agent
@@ -176,9 +177,10 @@ The count includes only hidden agents, not agents above the viewport. The footer
 is not selectable and disappears when the final agent is visible. On very short
 sidebars, showing the selected tile takes priority over the footer.
 
-Your preference is persisted across multiplexer restarts. The top bar always uses a
-horizontal chip layout, so `v` has no effect there. Horizontal templates render
-as many configured lines as the current height allows.
+Your preference is persisted across multiplexer restarts. Horizontal bars (`top`
+and `bottom`) always use a horizontal chip layout, so `v` has no effect there.
+Horizontal templates render as many configured lines as the current height
+allows.
 
 ## Ordering
 
@@ -220,8 +222,8 @@ selected or clicked, and they are not counted by `{idx}`, `{jump_key}` or
 shows, sleeping ones included. Scrolling into a group pins its header to the top
 until the next group's header replaces it.
 
-Headers are drawn in the left sidebar only. With `position: top`, `group_by`
-still orders the chips.
+Headers are drawn in vertical sidebars (`left` and `right`) only. With
+`position: top` or `position: bottom`, `group_by` still orders the chips.
 
 With the sidebar pane focused, press `t` to switch between grouped and flat.
 From anywhere, use the command line:
@@ -408,8 +410,8 @@ bind -n M-3 run-shell "workmux sidebar jump 3"
 The sidebar is a bit of a hack on top of tmux's pane system, but it works quite
 well. It uses a daemon + client architecture with event-driven rendering:
 
-1. **Toggle on** (`workmux sidebar`): creates a tmux pane on the left or top
-   edge of every window, starts a background daemon, and installs tmux hooks.
+1. **Toggle on** (`workmux sidebar`): creates a tmux pane on the configured edge
+   of every window, starts a background daemon, and installs tmux hooks.
 
 2. **Daemon**: a single headless process that polls tmux state every 2 seconds
    (or immediately when signaled via SIGUSR1). It reads agent state from a

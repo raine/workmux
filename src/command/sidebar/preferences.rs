@@ -143,8 +143,10 @@ pub(super) fn filter_mode(shared: Option<SidebarFilterMode>) -> SidebarFilterMod
 
 pub(super) fn parse_position(raw: &str) -> Option<SidebarPosition> {
     match raw.trim() {
-        "top" => Some(SidebarPosition::Top),
         "left" => Some(SidebarPosition::Left),
+        "right" => Some(SidebarPosition::Right),
+        "top" => Some(SidebarPosition::Top),
+        "bottom" => Some(SidebarPosition::Bottom),
         _ => None,
     }
 }
@@ -236,5 +238,18 @@ mod tests {
             prefs.grouping,
             GroupingOverride::By(SidebarGroupBy::Project)
         );
+    }
+
+    #[test]
+    fn position_round_trips_through_parse_position() {
+        for pos in [
+            SidebarPosition::Left,
+            SidebarPosition::Right,
+            SidebarPosition::Top,
+            SidebarPosition::Bottom,
+        ] {
+            assert_eq!(parse_position(pos.as_str()), Some(pos));
+        }
+        assert_eq!(parse_position("sideways"), None);
     }
 }

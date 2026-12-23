@@ -175,11 +175,12 @@ fn set_sidebar_position(tmux: &TmuxHost, position: SidebarPosition) {
     let _ = tmux.host().store().set_position(position);
 }
 
-/// Read the synced sidebar width from tmux global option, falling back to settings.
+/// Read the synced sidebar extent option name for `position`.
 fn extent_option(position: SidebarPosition) -> &'static str {
-    match position {
-        SidebarPosition::Left => "@workmux_sidebar_width",
-        SidebarPosition::Top => "@workmux_sidebar_height",
+    if position.is_horizontal() {
+        "@workmux_sidebar_height"
+    } else {
+        "@workmux_sidebar_width"
     }
 }
 
@@ -217,9 +218,10 @@ pub(super) fn effective_size_for(
 
 /// A window's extent along the sidebar's axis, or 0 when tmux can't say.
 fn window_extent(tmux: &TmuxHost, window_id: &str, position: SidebarPosition) -> u16 {
-    let format = match position {
-        SidebarPosition::Left => "#{window_width}",
-        SidebarPosition::Top => "#{window_height}",
+    let format = if position.is_horizontal() {
+        "#{window_height}"
+    } else {
+        "#{window_width}"
     };
     tmux.cmd()
         .args(&["display-message", "-t", window_id, "-p", format])

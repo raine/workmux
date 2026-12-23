@@ -3,10 +3,10 @@ title: "sidebar"
 description: Control a live agent status sidebar in tmux, Zellij or Rex
 ---
 
-Controls a live agent status sidebar on the left or top edge of tmux windows,
-Zellij tabs or Rex windows. On tmux and Rex, each sidebar shows active agents
-across all sessions by default. On Zellij, the sidebar is scoped to the current
-Zellij session.
+Controls a live agent status sidebar on the left, right, top, or bottom edge of
+tmux windows, Zellij tabs or Rex windows. On tmux and Rex, each sidebar shows
+active agents across all sessions by default. On Zellij, the sidebar is scoped
+to the current Zellij session.
 
 ```bash
 workmux sidebar                         # Toggle sidebar on/off (all sessions)
@@ -14,9 +14,9 @@ workmux sidebar on                      # Ensure the global sidebar is running
 workmux sidebar off                     # Ensure the global sidebar is stopped
 workmux sidebar --session on            # Ensure it is running in this session
 workmux sidebar --session off           # Ensure it is stopped in this session
-workmux sidebar on --position top       # Enable with a top sidebar
-workmux sidebar on --width 40           # Set left sidebar width in columns
-workmux sidebar on --height 3           # Set top sidebar height in rows
+workmux sidebar on --position top       # Enable with a top sidebar (left, right, top, bottom)
+workmux sidebar on --width 40           # Set left/right sidebar width in columns
+workmux sidebar on --height 3           # Set top/bottom sidebar height in rows
 ```
 
 ## What it shows
@@ -95,10 +95,10 @@ bind C-k run-shell "workmux sidebar prev"
 stale_after: 5h # dashboard and sidebar timeout; default: 1h
 
 sidebar:
-  position: left # "left" (default) or "top"
-  width: 40 # left width in columns (default: "10%", clamped 25-50)
+  position: left # "left" (default), "right", "top", or "bottom"
+  width: 40 # left/right width in columns (default: "10%", clamped 25-50)
   # width: "15%"
-  layout: tiles # left only: "compact" or "tiles" (default)
+  layout: tiles # left/right only: "compact" or "tiles" (default)
   enter_action: focus # "focus" (default) or "select"
   git_status: true # collect Git status and GitHub PR/check data (default)
   dim_stale: true # dim stale agents using stale_after
@@ -111,12 +111,12 @@ focus in its sidebar, so `j`/`k` can continue scanning agents. Press `o` to
 focus the selected agent's pane. If the target window has no sidebar, Enter
 falls back to focusing the agent pane. Mouse clicks always focus the pane.
 
-For a horizontal top bar:
+For a horizontal bar (`top` or `bottom`):
 
 ```yaml
 sidebar:
-  position: top
-  height: 3 # top height in rows
+  position: top # or "bottom"
+  height: 3 # top/bottom height in rows
   horizontal:
     item_width: 24 # horizontal chip width in columns (default, clamped 12-80)
   templates:
@@ -133,14 +133,14 @@ the dashboard's independent Git status updates.
 
 Explicit width values bypass the default 25-50 column clamp (minimum 1
 column). Layout preference can also be toggled at runtime with `v` and is
-persisted across restarts. Height only applies to `position: top`; set it as a
-row count for the number of horizontal lines you want to show. The top bar uses a
-horizontal chip layout, so `v` has no effect there. Horizontal templates render
-as many configured lines as the current height allows. `horizontal.item_width`
-controls each chip width and is clamped between 12 and 80 columns. Position
-changes take effect when the sidebar is enabled. Use
-`workmux sidebar on --position top` or `--position left` to override the
-configured placement. Width and height also accept percentages, such as
+persisted across restarts. Height only applies to `position: top` and
+`position: bottom`; set it as a row count for the number of horizontal lines you
+want to show. Horizontal bars use a chip layout, so `v` has no effect there.
+Horizontal templates render as many configured lines as the current height
+allows. `horizontal.item_width` controls each chip width and is clamped between
+12 and 80 columns. Position changes take effect when the sidebar is enabled. Use
+`workmux sidebar on --position bottom` (or `left`, `right`, `top`) to override
+the configured placement. Width and height also accept percentages, such as
 `workmux sidebar on --width 15%`. Repeating `on` with appearance options applies
 them without creating duplicate panes. The `off` action rejects position and
 dimension flags because they have no effect while stopping the sidebar.
@@ -196,8 +196,9 @@ Views do not change row grouping (`sidebar.group_by`) or which windows have a
 sidebar (`sidebar --session`). `next`, `prev`, and `jump` follow the current
 window's view once the sidebar updates.
 
-A top sidebar needs at least two rows: one for the view name and one for agents.
-With no views configured, `V` does not change which agents appear.
+A horizontal (`top` or `bottom`) sidebar needs at least two rows: one for the
+view name and one for agents. With no views configured, `V` does not change
+which agents appear.
 
 ### Matching rules
 

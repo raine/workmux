@@ -45,9 +45,10 @@ fn tab_extent(tab: &ZellijSidebarTab, position: SidebarPosition) -> Option<u16> 
             .filter(|pane| !pane.is_floating)
             .filter_map(pane_rect),
     )?;
-    Some(match position {
-        SidebarPosition::Left => bounds.width,
-        SidebarPosition::Top => bounds.height,
+    Some(if position.is_horizontal() {
+        bounds.height
+    } else {
+        bounds.width
     })
 }
 
@@ -184,23 +185,25 @@ fn move_direction(current: PaneRect, target: PaneRect) -> Option<&'static str> {
 
 fn sidebar_size(config: &Config, position: SidebarPosition, extent: u16) -> KdlValue {
     let maximum = extent.saturating_sub(1).max(1);
-    let resolved = match position {
-        SidebarPosition::Left => match config.sidebar.width {
-            Some(SidebarWidth::Absolute(width)) => width,
-            Some(SidebarWidth::Percent(percent)) => extent.saturating_mul(percent) / 100,
-            None => super::resolve_width_for(config, extent, None),
-        },
-        SidebarPosition::Top => match config.sidebar.height {
+    let resolved = if position.is_horizontal() {
+        match config.sidebar.height {
             Some(SidebarHeight::Absolute(height)) => height,
             Some(SidebarHeight::Percent(percent)) => extent.saturating_mul(percent) / 100,
             None => super::resolve_height_for(config, extent, None),
-        },
+        }
+    } else {
+        match config.sidebar.width {
+            Some(SidebarWidth::Absolute(width)) => width,
+            Some(SidebarWidth::Percent(percent)) => extent.saturating_mul(percent) / 100,
+            None => super::resolve_width_for(config, extent, None),
+        }
     };
     let resolved = resolved.clamp(1, maximum);
     // Zellij adds the separator column to a fixed-width bordered pane.
-    let layout_size = match position {
-        SidebarPosition::Left => resolved.saturating_sub(1).max(1),
-        SidebarPosition::Top => resolved,
+    let layout_size = if position.is_horizontal() {
+        resolved
+    } else {
+        resolved.saturating_sub(1).max(1)
     };
     KdlValue::Integer(layout_size.into())
 }
@@ -528,13 +531,18 @@ fn layout_for_tab(
             property(
                 &mut node,
                 "split_direction",
-                match position {
-                    SidebarPosition::Left => "vertical",
-                    SidebarPosition::Top => "horizontal",
+                if position.is_horizontal() {
+                    "horizontal"
+                } else {
+                    "vertical"
                 },
             );
             let mut children = KdlDocument::new();
-            children.nodes_mut().extend([sidebar, content]);
+            if position.is_after() {
+                children.nodes_mut().extend([content, sidebar]);
+            } else {
+                children.nodes_mut().extend([sidebar, content]);
+            }
             node.set_children(children);
             node
         };
@@ -1586,5 +1594,52 @@ mod tests {
                 .and_then(KdlValue::as_string),
             Some("vertical")
         );
+    }
+
+    #[test]
+    fn places_right_and_bottom_sidebars_after_content() {
+        let dumped = r#"
+            layout {
+                tab name="one" focus=true {
+                    pane
+                }
+            }
+        "#;
+        for (position, expected_dir, size) in [
+            (SidebarPosition::Right, "vertical", 24),
+            (SidebarPosition::Bottom, "horizontal", 4),
+        ] {
+            let output = layout_with_sidebar(
+                dumped,
+                0,
+                position,
+                KdlValue::Integer(size),
+                "/tmp/workmux",
+                "/tmp",
+                &retained_content(),
+            )
+            .unwrap();
+            let document = KdlDocument::parse_v1(&output).unwrap();
+            let tab = document
+                .get("layout")
+                .and_then(KdlNode::children)
+                .and_then(|children| children.get("tab"))
+                .unwrap();
+            let wrapper = &tab.children().unwrap().nodes()[0];
+            assert_eq!(
+                wrapper.get("split_direction").and_then(KdlValue::as_string),
+                Some(expected_dir)
+            );
+            let children = wrapper.children().unwrap().nodes();
+            assert_eq!(children.len(), 2);
+            assert_eq!(
+                children[1].get("name").and_then(KdlValue::as_string),
+                Some(SIDEBAR_PANE_NAME)
+            );
+            assert_eq!(
+                children[1].get("size").and_then(KdlValue::as_integer),
+                Some(size)
+            );
+        }
     }
 }
