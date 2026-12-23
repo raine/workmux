@@ -74,7 +74,7 @@ impl TmuxResize {
         }
 
         match position {
-            SidebarPosition::Left => {
+            SidebarPosition::Left | SidebarPosition::Right => {
                 let window_w = self.window_width();
                 if self.last_window_width.is_some_and(|prev| prev != window_w) {
                     self.last_window_width = Some(window_w);
@@ -83,7 +83,7 @@ impl TmuxResize {
                 }
                 self.pending_cols = Some(cols);
             }
-            SidebarPosition::Top => {
+            SidebarPosition::Top | SidebarPosition::Bottom => {
                 let window_h = self.window_height();
                 if self.last_window_height.is_some_and(|prev| prev != window_h) {
                     self.last_window_height = Some(window_h);
@@ -123,7 +123,7 @@ impl TmuxResize {
         let config = Config::load(None).unwrap_or_default();
         let tmux = self.tmux.clone();
         match position {
-            SidebarPosition::Left => {
+            SidebarPosition::Left | SidebarPosition::Right => {
                 let Some(pane_width) = self.pending_cols else {
                     self.deadline = None;
                     return;
@@ -162,7 +162,7 @@ impl TmuxResize {
                     let _ = reflow(&tmux, Some(wid));
                 }
             }
-            SidebarPosition::Top => {
+            SidebarPosition::Top | SidebarPosition::Bottom => {
                 let Some(pane_height) = self.pending_rows else {
                     self.deadline = None;
                     return;

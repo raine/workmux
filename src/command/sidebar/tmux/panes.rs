@@ -140,7 +140,9 @@ pub(crate) fn create_sidebar_in_window(
 
     let split_flag = match position {
         SidebarPosition::Left => "-hbf",
+        SidebarPosition::Right => "-hf",
         SidebarPosition::Top => "-vbf",
+        SidebarPosition::Bottom => "-vf",
     };
 
     let new_pane_id = tmux
@@ -199,9 +201,10 @@ enum SidebarWindowScope<'a> {
 }
 
 fn sidebar_window_extent_format(position: SidebarPosition) -> &'static str {
-    match position {
-        SidebarPosition::Left => "#{window_id} #{window_width}",
-        SidebarPosition::Top => "#{window_id} #{window_height}",
+    if position.is_horizontal() {
+        "#{window_id} #{window_height}"
+    } else {
+        "#{window_id} #{window_width}"
     }
 }
 

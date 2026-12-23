@@ -384,9 +384,10 @@ enum Axis {
 
 impl Axis {
     fn for_position(position: SidebarPosition) -> Self {
-        match position {
-            SidebarPosition::Left => Self::Horizontal,
-            SidebarPosition::Top => Self::Vertical,
+        if position.is_horizontal() {
+            Self::Vertical
+        } else {
+            Self::Horizontal
         }
     }
 
@@ -472,11 +473,97 @@ fn sidebar_layout_size_for_status(
     content_size: u16,
     pane_border_status: &str,
 ) -> u16 {
-    if position == SidebarPosition::Top && pane_border_status == "top" {
+    if (position == SidebarPosition::Top && pane_border_status == "top")
+        || (position == SidebarPosition::Bottom && pane_border_status == "bottom")
+    {
         content_size.saturating_add(1)
     } else {
         content_size
     }
+}
+
+/// Reflow `root` in place so the sidebar pane takes `sidebar_size` on its edge
+/// and all content siblings scale proportionally into the remaining space.
+fn reflow_layout(
+    root: &mut LayoutNode,
+    sidebar_num: u32,
+    position: SidebarPosition,
+    sidebar_size: u16,
+) -> bool {
+    let axis = Axis::for_position(position);
+    if !axis.root_matches(root) {
+        debug!(position = ?position, "reflow: root split does not match sidebar position, skipping");
+        return false;
+    }
+
+    let (rect, children) = match root {
+        LayoutNode::HSplit { rect, children } | LayoutNode::VSplit { rect, children } => {
+            (rect, children)
+        }
+        LayoutNode::Leaf { .. } => return false,
+    };
+
+    let sidebar_idx = children.iter().position(
+        |child| matches!(child, LayoutNode::Leaf { pane_id, .. } if *pane_id == sidebar_num),
+    );
+
+    let Some(sidebar_idx) = sidebar_idx else {
+        debug!(
+            sidebar_num,
+            "reflow: sidebar pane not found among {} root children",
+            children.len()
+        );
+        return false;
+    };
+
+    debug!(
+        sidebar_idx,
+        root_children = children.len(),
+        "reflow: found sidebar"
+    );
+
+    let root_pos = rect_pos(rect, axis);
+    let window_len = rect_extent(rect, axis);
+    let num_content = children.len() - 1;
+    let total_seps = (children.len() as u16).saturating_sub(1);
+    let available = window_len
+        .saturating_sub(sidebar_size)
+        .saturating_sub(total_seps);
+
+    debug!(
+        window_len,
+        available, num_content, "reflow: scaling content"
+    );
+
+    if available == 0 {
+        return false;
+    }
+
+    let mut sidebar = children.remove(sidebar_idx);
+    let old_lengths: Vec<u16> = children.iter().map(|c| node_extent(c, axis)).collect();
+    let new_lengths = proportional_lengths(&old_lengths, available);
+
+    let mut pos = if position.is_after() {
+        root_pos
+    } else {
+        root_pos.saturating_add(sidebar_size).saturating_add(1)
+    };
+
+    for (child, new_len) in children.iter_mut().zip(new_lengths) {
+        scale_axis(child, axis, new_len, pos);
+        pos = pos.saturating_add(new_len).saturating_add(1);
+    }
+
+    let sidebar_pos = if position.is_after() { pos } else { root_pos };
+    scale_axis(&mut sidebar, axis, sidebar_size, sidebar_pos);
+
+    if position.is_after() {
+        children.push(sidebar);
+    } else {
+        children.insert(0, sidebar);
+    }
+
+    true
 }
 
 /// Rebalance the window layout after a sidebar pane was added.
@@ -534,83 +621,13 @@ pub(crate) fn reflow_after_sidebar_add(
     };
     let original_root = root.clone();
 
-    let axis = Axis::for_position(position);
-    if !axis.root_matches(&root) {
-        debug!(position = ?position, "reflow: root split does not match sidebar position, skipping");
-        return;
-    }
-
-    let (rect, children) = match &mut root {
-        LayoutNode::HSplit { rect, children } | LayoutNode::VSplit { rect, children } => {
-            (rect, children)
-        }
-        LayoutNode::Leaf { .. } => return,
-    };
-
     let sidebar_num: u32 = sidebar_pane_id
         .strip_prefix('%')
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
 
-    let sidebar_idx = children.iter().position(
-        |child| matches!(child, LayoutNode::Leaf { pane_id, .. } if *pane_id == sidebar_num),
-    );
-
-    let Some(sidebar_idx) = sidebar_idx else {
-        debug!(
-            sidebar_pane_id,
-            "reflow: sidebar pane not found among {} root children",
-            children.len()
-        );
+    if !reflow_layout(&mut root, sidebar_num, position, sidebar_size) {
         return;
-    };
-
-    debug!(
-        sidebar_idx,
-        root_children = children.len(),
-        "reflow: found sidebar"
-    );
-
-    let root_pos = rect_pos(rect, axis);
-    match axis {
-        Axis::Horizontal => {
-            children[sidebar_idx].rect_mut().w = sidebar_size;
-            children[sidebar_idx].rect_mut().x = root_pos;
-        }
-        Axis::Vertical => {
-            children[sidebar_idx].rect_mut().h = sidebar_size;
-            children[sidebar_idx].rect_mut().y = root_pos;
-        }
-    }
-
-    let window_len = rect_extent(rect, axis);
-    let num_content = children.len() - 1;
-    let total_seps = (children.len() as u16).saturating_sub(1);
-    let available = window_len
-        .saturating_sub(sidebar_size)
-        .saturating_sub(total_seps);
-
-    let content_indices: Vec<usize> = (0..children.len()).filter(|&i| i != sidebar_idx).collect();
-    let old_lengths: Vec<u16> = content_indices
-        .iter()
-        .map(|&i| node_extent(&children[i], axis))
-        .collect();
-
-    debug!(
-        window_len,
-        available, num_content, "reflow: scaling content"
-    );
-
-    if available == 0 {
-        return;
-    }
-
-    let new_lengths = proportional_lengths(&old_lengths, available);
-    let mut pos = root_pos.saturating_add(sidebar_size).saturating_add(1);
-
-    for (&idx, new_len) in content_indices.iter().zip(new_lengths) {
-        scale_axis(&mut children[idx], axis, new_len, pos);
-        pos = pos.saturating_add(new_len).saturating_add(1);
     }
 
     // Record the applied extent before the layout changes, so the sidebar
@@ -767,9 +784,13 @@ mod tests {
     }
 
     #[test]
-    fn top_sidebar_reserves_a_row_for_top_pane_status() {
+    fn top_and_bottom_sidebars_reserve_a_row_for_matching_pane_status() {
         assert_eq!(
             sidebar_layout_size_for_status(SidebarPosition::Top, 3, "top"),
+            4
+        );
+        assert_eq!(
+            sidebar_layout_size_for_status(SidebarPosition::Bottom, 3, "bottom"),
             4
         );
     }
@@ -782,16 +803,27 @@ mod tests {
                 3
             );
         }
-        assert_eq!(
-            sidebar_layout_size_for_status(SidebarPosition::Left, 3, "top"),
-            3
-        );
+        for status in ["off", "top", "top-floating", "bottom-floating"] {
+            assert_eq!(
+                sidebar_layout_size_for_status(SidebarPosition::Bottom, 3, status),
+                3
+            );
+        }
+        for position in [SidebarPosition::Left, SidebarPosition::Right] {
+            for status in ["top", "bottom"] {
+                assert_eq!(sidebar_layout_size_for_status(position, 3, status), 3);
+            }
+        }
     }
 
     #[test]
     fn pane_status_compensation_saturates() {
         assert_eq!(
             sidebar_layout_size_for_status(SidebarPosition::Top, u16::MAX, "top"),
+            u16::MAX
+        );
+        assert_eq!(
+            sidebar_layout_size_for_status(SidebarPosition::Bottom, u16::MAX, "bottom"),
             u16::MAX
         );
     }
@@ -1535,5 +1567,111 @@ mod tests {
             }
             _ => panic!("expected VSplit"),
         }
+    }
+
+    #[test]
+    fn test_reflow_layout_right_sidebar_three_children() {
+        let layout =
+            "0000,186x44,0,0{85x44,0,0,1,75x44,86,0[75x22,86,0,2,75x21,86,23,3],24x44,162,0,999}";
+        let mut root = parse_layout(layout).unwrap();
+
+        assert!(reflow_layout(&mut root, 999, SidebarPosition::Right, 25));
+
+        let LayoutNode::HSplit { children, .. } = &root else {
+            panic!("expected HSplit");
+        };
+        assert_eq!(children.len(), 3);
+        let w0 = children[0].width();
+        let w1 = children[1].width();
+        assert_eq!(w0 + w1, 159);
+        assert_eq!(children[0].rect().x, 0);
+        assert_eq!(children[1].rect().x, w0 + 1);
+        assert_eq!(children[2].width(), 25);
+        assert_eq!(children[2].rect().x, 161);
+        assert!(matches!(children[2], LayoutNode::Leaf { pane_id: 999, .. }));
+        if let LayoutNode::VSplit { children: vc, .. } = &children[1] {
+            assert_eq!(vc[0].width(), w1);
+            assert_eq!(vc[1].width(), w1);
+            assert_eq!(vc[0].rect().x, w0 + 1);
+            assert_eq!(vc[1].rect().x, w0 + 1);
+        } else {
+            panic!("expected VSplit content");
+        }
+    }
+
+    #[test]
+    fn test_reflow_layout_bottom_sidebar_with_hsplit_and_leaf() {
+        let layout =
+            "0000,186x44,0,0[186x20,0,0{93x20,0,0,1,92x20,94,0,2},186x18,0,21,3,186x4,0,40,999]";
+        let mut root = parse_layout(layout).unwrap();
+
+        assert!(reflow_layout(&mut root, 999, SidebarPosition::Bottom, 3));
+
+        let LayoutNode::VSplit { children, .. } = &root else {
+            panic!("expected VSplit");
+        };
+        assert_eq!(children.len(), 3);
+        let h0 = children[0].height();
+        let h1 = children[1].height();
+        // 44 total - 3 sidebar - 2 separators = 39
+        assert_eq!(h0 + h1, 39);
+        assert_eq!(children[0].rect().y, 0);
+        assert_eq!(children[1].rect().y, h0 + 1);
+        assert_eq!(children[2].height(), 3);
+        assert_eq!(children[2].rect().y, 41);
+        assert!(matches!(children[2], LayoutNode::Leaf { pane_id: 999, .. }));
+        if let LayoutNode::HSplit { children: hc, .. } = &children[0] {
+            assert_eq!(hc[0].height(), h0);
+            assert_eq!(hc[1].height(), h0);
+            assert_eq!(hc[0].rect().y, 0);
+            assert_eq!(hc[1].rect().y, 0);
+        } else {
+            panic!("expected HSplit content");
+        }
+    }
+
+    #[test]
+    fn test_remove_right_and_bottom_sidebars_fill_window() {
+        let right_root = hsplit(
+            186,
+            44,
+            0,
+            0,
+            vec![
+                leaf(80, 44, 0, 0, 100),
+                leaf(79, 44, 81, 0, 101),
+                leaf(25, 44, 161, 0, 999),
+            ],
+        );
+        let mut content = prune_pane(right_root, 999).unwrap();
+        scale_width(&mut content, 186, 0);
+        let LayoutNode::HSplit { rect, children } = content else {
+            panic!("expected HSplit");
+        };
+        assert_eq!(rect.w, 186);
+        assert_eq!(children[0].width() + children[1].width() + 1, 186);
+        assert_eq!(children[0].rect().x, 0);
+        assert_eq!(children[1].rect().x, children[0].width() + 1);
+
+        let bottom_root = vsplit(
+            186,
+            44,
+            0,
+            0,
+            vec![
+                leaf(186, 20, 0, 0, 100),
+                leaf(186, 19, 0, 21, 101),
+                leaf(186, 3, 0, 41, 999),
+            ],
+        );
+        let mut content = prune_pane(bottom_root, 999).unwrap();
+        scale_height(&mut content, 44, 0);
+        let LayoutNode::VSplit { rect, children } = content else {
+            panic!("expected VSplit");
+        };
+        assert_eq!(rect.h, 44);
+        assert_eq!(children[0].height() + children[1].height() + 1, 44);
+        assert_eq!(children[0].rect().y, 0);
+        assert_eq!(children[1].rect().y, children[0].height() + 1);
     }
 }

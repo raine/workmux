@@ -744,7 +744,7 @@ impl SidebarApp {
     /// row and matters more.
     pub fn show_hint(&self) -> bool {
         self.hint_pending
-            && self.position != SidebarPosition::Top
+            && !self.position.is_horizontal()
             && self.template_error.is_none()
             && self.distinct_projects() > 1
     }
@@ -882,7 +882,7 @@ impl SidebarApp {
     /// row indices equal agent indices.
     pub(crate) fn rebuild_rows(&mut self) {
         let group_by = match self.group_by {
-            Some(mode) if self.position != SidebarPosition::Top => mode,
+            Some(mode) if !self.position.is_horizontal() => mode,
             _ => {
                 self.rows = (0..self.agents.len()).map(SidebarRow::Agent).collect();
                 self.rebuild_jump_numbers();
@@ -1303,7 +1303,7 @@ impl SidebarApp {
             return None;
         }
 
-        if self.position == SidebarPosition::Top {
+        if self.position.is_horizontal() {
             return self
                 .horizontal_hitboxes
                 .iter()
@@ -1449,7 +1449,7 @@ impl SidebarApp {
     }
 
     pub fn toggle_layout_mode(&mut self) {
-        if self.position == SidebarPosition::Top {
+        if self.position.is_horizontal() {
             return;
         }
         self.layout_mode = match self.layout_mode {
@@ -2595,16 +2595,28 @@ mod grouping_tests {
     }
 
     #[test]
-    fn top_position_keeps_grouped_order_without_headers() {
+    fn horizontal_positions_keep_grouped_order_without_headers() {
+        for position in [SidebarPosition::Top, SidebarPosition::Bottom] {
+            let mut app = app();
+            let mut snap = snapshot(Some(SidebarGroupBy::Project), grouped_agents());
+            snap.position = position;
+            app.apply_snapshot(snap);
+
+            assert!(
+                app.rows
+                    .iter()
+                    .all(|row| matches!(row, SidebarRow::Agent(_)))
+            );
+        }
+
         let mut app = app();
         let mut snap = snapshot(Some(SidebarGroupBy::Project), grouped_agents());
-        snap.position = SidebarPosition::Top;
+        snap.position = SidebarPosition::Right;
         app.apply_snapshot(snap);
-
         assert!(
             app.rows
                 .iter()
-                .all(|row| matches!(row, SidebarRow::Agent(_)))
+                .any(|row| matches!(row, SidebarRow::Header { .. }))
         );
     }
 

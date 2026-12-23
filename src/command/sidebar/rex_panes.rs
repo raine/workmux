@@ -91,7 +91,7 @@ fn window_membership(window: &RexSidebarWindow) -> u64 {
 }
 
 fn split_matches(horizontal: bool, position: SidebarPosition) -> bool {
-    horizontal == (position == SidebarPosition::Left)
+    horizontal == !position.is_horizontal()
 }
 
 /// The window extent in cells, from a block's extent and its share of the
@@ -138,9 +138,10 @@ fn measured_extent(
             return None;
         }
         let rect = layout.block_rect(&block.block_id)?;
-        match position {
-            SidebarPosition::Left => window_extent(size.columns, rect[2]),
-            SidebarPosition::Top => window_extent(size.rows, rect[3]),
+        if position.is_horizontal() {
+            window_extent(size.rows, rect[3])
+        } else {
+            window_extent(size.columns, rect[2])
         }
     })
 }
@@ -156,7 +157,13 @@ fn window_view(
     let root = layout.and_then(|layout| layout.split.as_deref());
     let edge_block = root
         .filter(|split| split_matches(split.is_horizontal(), position))
-        .and_then(|split| split.before.block_id.as_deref());
+        .and_then(|split| {
+            if position.is_after() {
+                split.after.block_id.as_deref()
+            } else {
+                split.before.block_id.as_deref()
+            }
+        });
     let mut complete = true;
     let candidates: Vec<Candidate> = window
         .blocks
@@ -182,7 +189,13 @@ fn window_view(
         .collect();
     let root = root
         .filter(|_| candidates.iter().any(|c| c.owned && c.at_edge))
-        .and_then(|split| Some((split.ratio, split.after.first_block()?.to_string())));
+        .and_then(|split| {
+            if position.is_after() {
+                Some((1.0 - split.ratio, split.before.first_block()?.to_string()))
+            } else {
+                Some((split.ratio, split.after.first_block()?.to_string()))
+            }
+        });
     WindowView {
         anchor: layout.and_then(LayoutNode::anchor_id).map(str::to_string),
         candidates,
@@ -263,9 +276,10 @@ fn plan(w: &WindowView, wanted: bool, placed: Option<&Placement>, dismissed: boo
 /// content.
 fn sidebar_ratio(cells: u16, window_cells: u16, position: SidebarPosition) -> f64 {
     let window = f64::from(window_cells.max(1));
-    let min_content = match position {
-        SidebarPosition::Left => MIN_CONTENT_COLS,
-        SidebarPosition::Top => MIN_CONTENT_ROWS,
+    let min_content = if position.is_horizontal() {
+        MIN_CONTENT_ROWS
+    } else {
+        MIN_CONTENT_COLS
     };
     let max = ((window - min_content) / window).clamp(0.05, 0.95);
     (f64::from(cells.max(1)) / window).clamp(0.01, max)
@@ -426,18 +440,18 @@ impl Sizing {
     fn new(state: &SidebarSessionState, views: &[WindowView]) -> Self {
         let config = sidebar_config(state);
         let position = state.prefs.position.unwrap_or_default();
-        let configured = match position {
-            SidebarPosition::Left => config.sidebar.width.is_some(),
-            SidebarPosition::Top => config.sidebar.height.is_some(),
+        let configured = if position.is_horizontal() {
+            config.sidebar.height.is_some()
+        } else {
+            config.sidebar.width.is_some()
         };
-        let fallback_cells =
-            views
-                .iter()
-                .find_map(|view| view.window_cells)
-                .unwrap_or(match position {
-                    SidebarPosition::Left => ASSUMED_WINDOW_COLS,
-                    SidebarPosition::Top => ASSUMED_WINDOW_ROWS,
-                });
+        let fallback_cells = views.iter().find_map(|view| view.window_cells).unwrap_or(
+            if position.is_horizontal() {
+                ASSUMED_WINDOW_ROWS
+            } else {
+                ASSUMED_WINDOW_COLS
+            },
+        );
         Self {
             config,
             position,
@@ -1158,8 +1172,10 @@ mod tests {
     #[test]
     fn ratio_leaves_room_for_content() {
         assert_eq!(sidebar_ratio(25, 200, SidebarPosition::Left), 0.125);
+        assert_eq!(sidebar_ratio(25, 200, SidebarPosition::Right), 0.125);
         assert_eq!(sidebar_ratio(80, 50, SidebarPosition::Left), 0.8);
         assert_eq!(sidebar_ratio(3, 40, SidebarPosition::Top), 0.075);
+        assert_eq!(sidebar_ratio(3, 40, SidebarPosition::Bottom), 0.075);
     }
 
     #[test]
@@ -1221,7 +1237,7 @@ mod tests {
         }
 
         #[test]
-        fn a_left_sidebar_is_not_at_the_edge_for_top() {
+        fn a_left_sidebar_is_not_at_the_edge_for_top_or_right() {
             let w = window(
                 WRAPPED,
                 vec![
@@ -1229,9 +1245,48 @@ mod tests {
                     block("block:c", "shell", Some("zsh")),
                 ],
             );
-            let v = window_view(&w, SidebarPosition::Top, "workmux", None);
-            assert!(v.candidates[0].owned && !v.candidates[0].at_edge);
-            assert_eq!(plan(&v, true, None, false), [close("block:s")]);
+            for position in [
+                SidebarPosition::Top,
+                SidebarPosition::Right,
+                SidebarPosition::Bottom,
+            ] {
+                let v = window_view(&w, position, "workmux", None);
+                assert!(v.candidates[0].owned && !v.candidates[0].at_edge);
+                assert_eq!(plan(&v, true, None, false), [close("block:s")]);
+            }
+        }
+
+        #[test]
+        fn right_and_bottom_sidebars_sit_on_the_after_edge() {
+            let right_layout = r#"{"rect":[0,0,1,1],"split":{"split_id":"split:root","direction":"horizontal","ratio":0.875,
+                "before":{"rect":[0,0,0.875,1],"block_id":"block:c"},
+                "after":{"rect":[0.875,0,0.125,1],"block_id":"block:s"}}}"#;
+            let w = window(
+                right_layout,
+                vec![
+                    block("block:c", "shell", Some("zsh")),
+                    block("block:s", SIDEBAR_LABEL, Some("workmux")),
+                ],
+            );
+            let v = window_view(&w, SidebarPosition::Right, "workmux", None);
+            assert!(v.candidates[0].owned && v.candidates[0].at_edge);
+            assert_eq!(v.root, Some((0.125, "block:c".to_string())));
+
+            let bottom_layout = r#"{"rect":[0,0,1,1],"split":{"split_id":"split:root","direction":"vertical","ratio":0.925,
+                "before":{"rect":[0,0,1,0.925],"block_id":"block:c"},
+                "after":{"rect":[0,0.925,1,0.075],"block_id":"block:s"}}}"#;
+            let w = window(
+                bottom_layout,
+                vec![
+                    block("block:c", "shell", Some("zsh")),
+                    block("block:s", SIDEBAR_LABEL, Some("workmux")),
+                ],
+            );
+            let v = window_view(&w, SidebarPosition::Bottom, "workmux", None);
+            assert!(v.candidates[0].owned && v.candidates[0].at_edge);
+            let (ratio, neighbor) = v.root.unwrap();
+            assert!((ratio - 0.075).abs() < 1e-9);
+            assert_eq!(neighbor, "block:c");
         }
 
         #[test]

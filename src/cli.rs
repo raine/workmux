@@ -1846,16 +1846,23 @@ mod tests {
 
     #[test]
     fn sidebar_position_flag_parses_supported_values() {
-        let cli = Cli::try_parse_from(["workmux", "sidebar", "--position", "top"]).unwrap();
+        for (raw, expected) in [
+            ("left", SidebarPosition::Left),
+            ("right", SidebarPosition::Right),
+            ("top", SidebarPosition::Top),
+            ("bottom", SidebarPosition::Bottom),
+        ] {
+            let cli = Cli::try_parse_from(["workmux", "sidebar", "--position", raw]).unwrap();
 
-        match cli.command {
-            Commands::Sidebar {
-                appearance, action, ..
-            } => {
-                assert_eq!(appearance.position, Some(SidebarPosition::Top));
-                assert!(action.is_none());
+            match cli.command {
+                Commands::Sidebar {
+                    appearance, action, ..
+                } => {
+                    assert_eq!(appearance.position, Some(expected));
+                    assert!(action.is_none());
+                }
+                _ => panic!("expected sidebar command"),
             }
-            _ => panic!("expected sidebar command"),
         }
     }
 
@@ -1946,14 +1953,16 @@ mod tests {
 
     #[test]
     fn sidebar_position_flag_rejects_unsupported_values() {
-        let err = match Cli::try_parse_from(["workmux", "sidebar", "--position", "right"]) {
+        let err = match Cli::try_parse_from(["workmux", "sidebar", "--position", "center"]) {
             Ok(_) => panic!("expected invalid position"),
             Err(err) => err,
         };
 
         assert_eq!(err.kind(), ErrorKind::InvalidValue);
         assert!(err.to_string().contains("left"));
+        assert!(err.to_string().contains("right"));
         assert!(err.to_string().contains("top"));
+        assert!(err.to_string().contains("bottom"));
     }
 
     #[test]

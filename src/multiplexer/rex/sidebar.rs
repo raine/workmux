@@ -279,8 +279,8 @@ impl RexBackend {
     }
 
     /// Wrap the window's whole tiled tree, addressed by `anchor`, in a new
-    /// split with the sidebar before it. Focus stays where it was. Returns
-    /// the new block's ID.
+    /// split with the sidebar on the requested edge. Focus stays where it was.
+    /// Returns the new block's ID.
     pub(crate) fn new_sidebar_split(
         &self,
         session_id: &str,
@@ -289,14 +289,19 @@ impl RexBackend {
         ratio: f64,
         layout: Value,
     ) -> Result<String> {
+        let (side, split_ratio) = if position.is_after() {
+            ("after", 1.0 - ratio)
+        } else {
+            ("before", ratio)
+        };
         let result = self.call_api(
             "session.new_split",
             json!({
                 "session_id": session_id,
                 "anchor_id": anchor,
                 "direction": split_direction(position),
-                "side": "before",
-                "ratio": ratio,
+                "side": side,
+                "ratio": split_ratio,
                 "focus": false,
                 "layout": layout,
             }),
@@ -314,14 +319,19 @@ impl RexBackend {
         neighbor: &str,
         ratio: f64,
     ) -> Result<()> {
+        let (before_block_id, after_block_id, split_ratio) = if position.is_after() {
+            (neighbor, sidebar, 1.0 - ratio)
+        } else {
+            (sidebar, neighbor, ratio)
+        };
         self.call_api(
             "session.resize_pane",
             json!({
                 "session_id": session_id,
                 "direction": split_direction(position),
-                "before_block_id": sidebar,
-                "after_block_id": neighbor,
-                "ratio": ratio,
+                "before_block_id": before_block_id,
+                "after_block_id": after_block_id,
+                "ratio": split_ratio,
             }),
         )
         .map(|_| ())
@@ -496,9 +506,10 @@ impl EventFollower {
 }
 
 fn split_direction(position: SidebarPosition) -> &'static str {
-    match position {
-        SidebarPosition::Left => "horizontal",
-        SidebarPosition::Top => "vertical",
+    if position.is_horizontal() {
+        "vertical"
+    } else {
+        "horizontal"
     }
 }
 

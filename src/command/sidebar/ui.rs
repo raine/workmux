@@ -475,7 +475,7 @@ pub fn render_sidebar(f: &mut Frame, app: &mut SidebarApp) {
         return;
     }
 
-    if app.position == crate::config::SidebarPosition::Top {
+    if app.position.is_horizontal() {
         render_horizontal_bar(f, app, area);
         render_help(f, app);
         render_exit_confirmation(f, app);
@@ -2630,10 +2630,14 @@ mod tests {
         );
         app.group_by = None;
 
-        // The top bar cannot spare a line, and a template error owns the same
+        // Horizontal bars cannot spare a line, and a template error owns the same
         // one and matters more.
         app.position = crate::config::SidebarPosition::Top;
         assert!(!app.show_hint());
+        app.position = crate::config::SidebarPosition::Bottom;
+        assert!(!app.show_hint());
+        app.position = crate::config::SidebarPosition::Right;
+        assert!(app.show_hint());
         app.position = crate::config::SidebarPosition::Left;
         app.template_error = Some(TemplateError {
             location: "tiles[0]".to_string(),

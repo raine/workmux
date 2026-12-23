@@ -594,12 +594,12 @@ pub struct SidebarConfig {
     /// Position of the sidebar pane. Default: left.
     pub position: Option<SidebarPosition>,
 
-    /// Width of the left sidebar. Can be an absolute column count (e.g. 40)
+    /// Width of the left or right sidebar. Can be an absolute column count (e.g. 40)
     /// or a percentage of terminal width (e.g. "15%").
     /// Default: "10%" (clamped to 25-50 columns)
     pub width: Option<SidebarWidth>,
 
-    /// Height of the top sidebar. Can be an absolute row count (e.g. 3)
+    /// Height of the top or bottom sidebar. Can be an absolute row count (e.g. 3)
     /// or a percentage of terminal height (e.g. "10%").
     /// Default: "10%" (clamped to 1-5 rows)
     pub height: Option<SidebarHeight>,
@@ -707,7 +707,30 @@ pub enum SidebarGroupBy {
 pub enum SidebarPosition {
     #[default]
     Left,
+    Right,
     Top,
+    Bottom,
+}
+
+impl SidebarPosition {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+        }
+    }
+
+    /// Whether the sidebar spans horizontally across the window (top or bottom).
+    pub fn is_horizontal(self) -> bool {
+        matches!(self, Self::Top | Self::Bottom)
+    }
+
+    /// Whether the sidebar sits on the trailing edge of its split (right or bottom).
+    pub fn is_after(self) -> bool {
+        matches!(self, Self::Right | Self::Bottom)
+    }
 }
 
 /// Sidebar width: either absolute columns or a percentage of terminal width.
@@ -5417,6 +5440,17 @@ sidebar:
         assert_eq!(config.sidebar.height, Some(SidebarHeight::Percent(10)));
         assert_eq!(config.sidebar.horizontal.item_width, Some(32));
         assert_eq!(config.sidebar.horizontal.item_width(), 32);
+
+        for (raw, expected) in [
+            ("left", SidebarPosition::Left),
+            ("right", SidebarPosition::Right),
+            ("top", SidebarPosition::Top),
+            ("bottom", SidebarPosition::Bottom),
+        ] {
+            let parsed: Config =
+                serde_yaml::from_str(&format!("sidebar:\n  position: {raw}\n")).unwrap();
+            assert_eq!(parsed.sidebar.position, Some(expected));
+        }
     }
 
     #[test]

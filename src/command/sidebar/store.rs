@@ -93,13 +93,7 @@ impl SidebarStore {
 
     pub(super) fn set_position(&self, position: SidebarPosition) -> Result<()> {
         match self {
-            Self::TmuxOptions(tmux) => tmux.set_option(
-                POSITION_OPTION,
-                Some(match position {
-                    SidebarPosition::Left => "left",
-                    SidebarPosition::Top => "top",
-                }),
-            ),
+            Self::TmuxOptions(tmux) => tmux.set_option(POSITION_OPTION, Some(position.as_str())),
             Self::File { instance_id } => {
                 update_prefs(instance_id, |prefs| prefs.position = Some(position))
             }
