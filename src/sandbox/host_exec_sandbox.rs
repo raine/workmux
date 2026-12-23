@@ -70,6 +70,7 @@ const ALLOW_WRITE_DIRS: &[&str] = &[
     ".npm",
     ".local/state",
     ".local/share/devbox",
+    ".local/share/devenv",
 ];
 
 /// macOS-specific write-allowed paths.
