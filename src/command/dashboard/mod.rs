@@ -46,7 +46,7 @@ use crossterm::{
     cursor::Show,
     event::{
         self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-        Event, KeyEventKind,
+        Event, KeyCode, KeyEventKind, KeyModifiers,
     },
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
@@ -306,10 +306,8 @@ fn handle_terminal_event(
     if app.sweep_progress.is_some() {
         if let Event::Key(key) = &event
             && key.kind == KeyEventKind::Press
-            && key.code == crossterm::event::KeyCode::Char('c')
-            && key
-                .modifiers
-                .contains(crossterm::event::KeyModifiers::CONTROL)
+            && key.code == KeyCode::Char('c')
+            && key.modifiers.contains(KeyModifiers::CONTROL)
         {
             app.should_quit = true;
         }
@@ -338,6 +336,7 @@ fn handle_terminal_event(
     if key.kind != KeyEventKind::Press {
         return;
     }
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
     // Help overlay handling - close on any key if open
     if app.show_help {
@@ -347,27 +346,27 @@ fn handle_terminal_event(
 
     if app.pending_row_context.is_some() {
         let action = match key.code {
-            crossterm::event::KeyCode::Esc | crossterm::event::KeyCode::Char('q') => {
+            KeyCode::Esc | KeyCode::Char('q') => {
                 app.pending_row_context = None;
                 return;
             }
-            crossterm::event::KeyCode::Down | crossterm::event::KeyCode::Char('j') => {
+            KeyCode::Down | KeyCode::Char('j') => {
                 if let Some(menu) = &mut app.pending_row_context {
                     menu.move_next();
                 }
                 return;
             }
-            crossterm::event::KeyCode::Up | crossterm::event::KeyCode::Char('k') => {
+            KeyCode::Up | KeyCode::Char('k') => {
                 if let Some(menu) = &mut app.pending_row_context {
                     menu.move_previous();
                 }
                 return;
             }
-            crossterm::event::KeyCode::Enter => app
+            KeyCode::Enter => app
                 .pending_row_context
                 .as_ref()
                 .and_then(|menu| menu.selected_action()),
-            crossterm::event::KeyCode::Char(character) => app
+            KeyCode::Char(character) => app
                 .pending_row_context
                 .as_ref()
                 .and_then(|menu| menu.action_for_hint(&character.to_string())),
@@ -384,7 +383,7 @@ fn handle_terminal_event(
 
     // Kill confirmation popup - y confirms, anything else cancels
     if app.pending_kill_pane_id.is_some() {
-        if key.code == crossterm::event::KeyCode::Char('y') {
+        if key.code == KeyCode::Char('y') {
             app.confirm_kill();
         } else {
             app.pending_kill_pane_id = None;
@@ -394,7 +393,6 @@ fn handle_terminal_event(
 
     // Remove worktree confirmation modal
     if let Some(plan) = &mut app.pending_remove {
-        use crossterm::event::KeyCode;
         if let app::RemovePlan::Batch { scroll, .. } = plan {
             match key.code {
                 KeyCode::Up => {
@@ -414,9 +412,9 @@ fn handle_terminal_event(
             }
         }
         match key.code {
-            crossterm::event::KeyCode::Char('y') => app.confirm_remove(),
-            crossterm::event::KeyCode::Char('k') => app.toggle_remove_keep_branch(),
-            crossterm::event::KeyCode::Char('f') => app.arm_remove_force(),
+            KeyCode::Char('y') => app.confirm_remove(),
+            KeyCode::Char('k') => app.toggle_remove_keep_branch(),
+            KeyCode::Char('f') => app.arm_remove_force(),
             _ => app.pending_remove = None, // n, Esc, or any other key cancels
         }
         return;
@@ -425,8 +423,8 @@ fn handle_terminal_event(
     // Base branch picker modal
     if let Some(picker) = &mut app.pending_base_picker {
         match key.code {
-            crossterm::event::KeyCode::Enter => app.confirm_base_picker(),
-            crossterm::event::KeyCode::Esc => app.pending_base_picker = None,
+            KeyCode::Enter => app.confirm_base_picker(),
+            KeyCode::Esc => app.pending_base_picker = None,
             code => picker.branches.handle_key(code),
         }
         return;
@@ -435,8 +433,8 @@ fn handle_terminal_event(
     // Project picker modal
     if let Some(picker) = &mut app.pending_project_picker {
         match key.code {
-            crossterm::event::KeyCode::Enter => app.confirm_project_picker(),
-            crossterm::event::KeyCode::Esc => app.pending_project_picker = None,
+            KeyCode::Enter => app.confirm_project_picker(),
+            KeyCode::Esc => app.pending_project_picker = None,
             code => picker.projects.handle_key(code),
         }
         return;
@@ -445,8 +443,8 @@ fn handle_terminal_event(
     // Command palette modal
     if app.pending_command_palette.is_some() {
         match key.code {
-            crossterm::event::KeyCode::Esc => app.pending_command_palette = None,
-            crossterm::event::KeyCode::Enter => {
+            KeyCode::Esc => app.pending_command_palette = None,
+            KeyCode::Enter => {
                 if let Some(palette) = app.pending_command_palette.take()
                     && let Some(action) = palette.selected_action()
                 {
@@ -456,66 +454,42 @@ fn handle_terminal_event(
                     }
                 }
             }
-            crossterm::event::KeyCode::Down | crossterm::event::KeyCode::Char('j')
-                if !key
-                    .modifiers
-                    .contains(crossterm::event::KeyModifiers::CONTROL) =>
-            {
+            KeyCode::Down | KeyCode::Char('j') if !ctrl => {
                 if let Some(ref mut palette) = app.pending_command_palette {
                     palette.move_next();
                 }
             }
-            crossterm::event::KeyCode::Up | crossterm::event::KeyCode::Char('k')
-                if !key
-                    .modifiers
-                    .contains(crossterm::event::KeyModifiers::CONTROL) =>
-            {
+            KeyCode::Up | KeyCode::Char('k') if !ctrl => {
                 if let Some(ref mut palette) = app.pending_command_palette {
                     palette.move_previous();
                 }
             }
-            crossterm::event::KeyCode::Char('n')
-                if key
-                    .modifiers
-                    .contains(crossterm::event::KeyModifiers::CONTROL) =>
-            {
+            KeyCode::Char('n') if ctrl => {
                 if let Some(ref mut palette) = app.pending_command_palette {
                     palette.move_next();
                 }
             }
-            crossterm::event::KeyCode::Char('p')
-                if key
-                    .modifiers
-                    .contains(crossterm::event::KeyModifiers::CONTROL) =>
-            {
+            KeyCode::Char('p') if ctrl => {
                 if let Some(ref mut palette) = app.pending_command_palette {
                     palette.move_previous();
                 }
             }
-            crossterm::event::KeyCode::Backspace => {
+            KeyCode::Backspace => {
                 if let Some(ref mut palette) = app.pending_command_palette {
                     palette.delete_char();
                 }
             }
-            crossterm::event::KeyCode::Char('w')
-                if key
-                    .modifiers
-                    .contains(crossterm::event::KeyModifiers::CONTROL) =>
-            {
+            KeyCode::Char('w') if ctrl => {
                 if let Some(ref mut palette) = app.pending_command_palette {
                     palette.delete_word();
                 }
             }
-            crossterm::event::KeyCode::Char('u')
-                if key
-                    .modifiers
-                    .contains(crossterm::event::KeyModifiers::CONTROL) =>
-            {
+            KeyCode::Char('u') if ctrl => {
                 if let Some(ref mut palette) = app.pending_command_palette {
                     palette.clear_filter();
                 }
             }
-            crossterm::event::KeyCode::Char(c) => {
+            KeyCode::Char(c) => {
                 if let Some(ref mut palette) = app.pending_command_palette {
                     palette.push_filter_char(c);
                 }
@@ -530,72 +504,30 @@ fn handle_terminal_event(
         if state.editing_base {
             // Base branch editing mode
             match key.code {
-                crossterm::event::KeyCode::Tab => app.add_worktree_base_tab_complete(),
-                crossterm::event::KeyCode::Enter => app.add_worktree_toggle_base(),
-                crossterm::event::KeyCode::Backspace => app.add_worktree_base_delete(),
-                crossterm::event::KeyCode::Esc => app.add_worktree_toggle_base(),
-                crossterm::event::KeyCode::Char('w')
-                    if key
-                        .modifiers
-                        .contains(crossterm::event::KeyModifiers::CONTROL) =>
-                {
-                    app.add_worktree_base_delete_word()
-                }
-                crossterm::event::KeyCode::Char('u')
-                    if key
-                        .modifiers
-                        .contains(crossterm::event::KeyModifiers::CONTROL) =>
-                {
-                    app.add_worktree_base_clear()
-                }
-                crossterm::event::KeyCode::Char('b')
-                    if key
-                        .modifiers
-                        .contains(crossterm::event::KeyModifiers::CONTROL) =>
-                {
-                    app.add_worktree_toggle_base()
-                }
-                crossterm::event::KeyCode::Char(c) => app.add_worktree_base_append(c),
+                KeyCode::Tab => app.add_worktree_base_tab_complete(),
+                KeyCode::Enter => app.add_worktree_toggle_base(),
+                KeyCode::Backspace => app.add_worktree_base_delete(),
+                KeyCode::Esc => app.add_worktree_toggle_base(),
+                KeyCode::Char('w') if ctrl => app.add_worktree_base_delete_word(),
+                KeyCode::Char('u') if ctrl => app.add_worktree_base_clear(),
+                KeyCode::Char('b') if ctrl => app.add_worktree_toggle_base(),
+                KeyCode::Char(c) => app.add_worktree_base_append(c),
                 _ => {}
             }
         } else {
             // Main picker mode
             match key.code {
-                crossterm::event::KeyCode::Down => app.add_worktree_down(),
-                crossterm::event::KeyCode::Up => app.add_worktree_up(),
-                crossterm::event::KeyCode::Tab => app.add_worktree_tab_complete(),
-                crossterm::event::KeyCode::Enter => app.add_worktree_confirm_selection(),
-                crossterm::event::KeyCode::Backspace => app.add_worktree_delete(),
-                crossterm::event::KeyCode::Esc => app.pending_add_worktree = None,
-                crossterm::event::KeyCode::Char('w')
-                    if key
-                        .modifiers
-                        .contains(crossterm::event::KeyModifiers::CONTROL) =>
-                {
-                    app.add_worktree_delete_word()
-                }
-                crossterm::event::KeyCode::Char('u')
-                    if key
-                        .modifiers
-                        .contains(crossterm::event::KeyModifiers::CONTROL) =>
-                {
-                    app.add_worktree_clear()
-                }
-                crossterm::event::KeyCode::Char('b')
-                    if key
-                        .modifiers
-                        .contains(crossterm::event::KeyModifiers::CONTROL) =>
-                {
-                    app.add_worktree_toggle_base()
-                }
-                crossterm::event::KeyCode::Char('p')
-                    if key
-                        .modifiers
-                        .contains(crossterm::event::KeyModifiers::CONTROL) =>
-                {
-                    app.add_worktree_toggle_pr_mode()
-                }
-                crossterm::event::KeyCode::Char(c) => app.add_worktree_append(c),
+                KeyCode::Down => app.add_worktree_down(),
+                KeyCode::Up => app.add_worktree_up(),
+                KeyCode::Tab => app.add_worktree_tab_complete(),
+                KeyCode::Enter => app.add_worktree_confirm_selection(),
+                KeyCode::Backspace => app.add_worktree_delete(),
+                KeyCode::Esc => app.pending_add_worktree = None,
+                KeyCode::Char('w') if ctrl => app.add_worktree_delete_word(),
+                KeyCode::Char('u') if ctrl => app.add_worktree_clear(),
+                KeyCode::Char('b') if ctrl => app.add_worktree_toggle_base(),
+                KeyCode::Char('p') if ctrl => app.add_worktree_toggle_pr_mode(),
+                KeyCode::Char(c) => app.add_worktree_append(c),
                 _ => {}
             }
         }
@@ -605,12 +537,10 @@ fn handle_terminal_event(
     // Sweep modal
     if app.pending_sweep.is_some() {
         match key.code {
-            crossterm::event::KeyCode::Char(' ') => app.sweep_toggle(),
-            crossterm::event::KeyCode::Char('j') | crossterm::event::KeyCode::Down => {
-                app.sweep_down()
-            }
-            crossterm::event::KeyCode::Char('k') | crossterm::event::KeyCode::Up => app.sweep_up(),
-            crossterm::event::KeyCode::Enter => app.confirm_sweep(),
+            KeyCode::Char(' ') => app.sweep_toggle(),
+            KeyCode::Char('j') | KeyCode::Down => app.sweep_down(),
+            KeyCode::Char('k') | KeyCode::Up => app.sweep_up(),
+            KeyCode::Enter => app.confirm_sweep(),
             _ => app.pending_sweep = None, // Esc or any other key cancels
         }
         return;
