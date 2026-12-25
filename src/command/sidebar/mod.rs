@@ -159,13 +159,10 @@ fn saved_extent(position: SidebarPosition) -> Option<u16> {
 }
 
 fn save_extent(position: SidebarPosition, cells: u16) -> Result<()> {
-    let store = crate::state::StateStore::new()?;
-    let mut settings = store.load_settings()?;
-    match position {
+    preferences::update_saved_settings(|settings| match position {
         SidebarPosition::Left => settings.sidebar_width = Some(cells),
         SidebarPosition::Top => settings.sidebar_height = Some(cells),
-    }
-    store.save_settings(&settings)
+    })
 }
 
 /// Reflow sidebar layouts in all windows (called by a hidden command).
@@ -373,21 +370,16 @@ pub fn set_group_by(mode: Option<&str>, clear: bool) -> Result<()> {
     let grouping = if clear {
         GroupingOverride::Unset
     } else {
-        GroupingOverride::from_group_by(match mode {
-            Some(m) => parse_sidebar_group_by(m)?,
-            None => match host.store().grouping().resolve(configured) {
-                Some(_) => None,
-                None => configured.or(Some(crate::config::SidebarGroupBy::Project)),
-            },
-        })
+        match mode {
+            Some(m) => GroupingOverride::from_group_by(parse_sidebar_group_by(m)?),
+            None => {
+                GroupingOverride::toggled(host.store().grouping().resolve(configured), configured)
+            }
+        }
     };
 
     host.store().set_grouping(grouping)?;
-
-    let store = crate::state::StateStore::new()?;
-    let mut settings = store.load_settings()?;
-    settings.sidebar_group_by = grouping.value().map(String::from);
-    store.save_settings(&settings)?;
+    preferences::save_grouping(grouping)?;
 
     signal_daemon(&host);
     Ok(())
@@ -424,12 +416,7 @@ pub fn set_filter_mode(mode: Option<&str>) -> Result<()> {
     };
 
     host.store().set_filter(new_mode)?;
-
-    // Persist to settings.json
-    let store = crate::state::StateStore::new()?;
-    let mut settings = store.load_settings()?;
-    settings.sidebar_filter = Some(new_mode.as_str().to_string());
-    store.save_settings(&settings)?;
+    preferences::save_filter(new_mode)?;
 
     signal_daemon(&host);
     Ok(())

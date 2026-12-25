@@ -25,7 +25,7 @@ use crate::multiplexer::{AgentPane, Multiplexer};
 use crate::ui::theme::ThemePalette;
 
 use super::host::{FocusOutcome, SidebarHost};
-use super::preferences::GroupingOverride;
+use super::preferences::{GroupingOverride, save_filter, save_grouping, update_saved_settings};
 use super::snapshot::{SidebarSnapshot, group_label};
 use super::template::parser::{ParseError, Token, TokenId, parse_line};
 use super::tmux::resize::TmuxResize;
@@ -73,11 +73,7 @@ impl SidebarFilterMode {
     }
 
     pub fn from_str(s: &str) -> Self {
-        match s.trim().to_lowercase().as_str() {
-            "none" | "all" => Self::None,
-            "session" | "project" => Self::Session,
-            _ => Self::None,
-        }
+        super::parse_sidebar_filter_mode(s).unwrap_or(Self::None)
     }
 }
 
@@ -759,12 +755,7 @@ impl SidebarApp {
             return;
         }
         self.hint_pending = false;
-        if let Ok(store) = crate::state::StateStore::new()
-            && let Ok(mut settings) = store.load_settings()
-        {
-            settings.sidebar_hint_dismissed = true;
-            let _ = store.save_settings(&settings);
-        }
+        let _ = update_saved_settings(|settings| settings.sidebar_hint_dismissed = true);
     }
 
     /// Re-resolve templates for the presentation now on screen, reparsing only
@@ -1451,12 +1442,9 @@ impl SidebarApp {
         };
         let _ = self.host.store().set_layout(self.layout_mode);
         // Persist to settings.json so it survives tmux restarts
-        if let Ok(store) = crate::state::StateStore::new()
-            && let Ok(mut settings) = store.load_settings()
-        {
+        let _ = update_saved_settings(|settings| {
             settings.sidebar_layout = Some(self.layout_mode.as_str().to_string());
-            let _ = store.save_settings(&settings);
-        }
+        });
         super::daemon_ctrl::signal_daemon(&self.host);
     }
 
@@ -1487,14 +1475,8 @@ impl SidebarApp {
         if let Err(error) = self.host.store().set_filter(self.filter_mode) {
             warn!(%error, "failed to persist sidebar filter mode");
         }
-        // Persist to settings.json so it survives tmux restarts
-        match crate::state::StateStore::new().and_then(|store| {
-            let mut settings = store.load_settings()?;
-            settings.sidebar_filter = Some(self.filter_mode.as_str().to_string());
-            store.save_settings(&settings)
-        }) {
-            Ok(()) => {}
-            Err(error) => warn!(%error, "failed to persist sidebar filter mode to settings"),
+        if let Err(error) = save_filter(self.filter_mode) {
+            warn!(%error, "failed to persist sidebar filter mode to settings");
         }
         // Signal daemon for immediate refresh
         super::daemon_ctrl::signal_daemon(&self.host);
@@ -1504,24 +1486,12 @@ impl SidebarApp {
     /// choice is shared, so every sidebar and the agent navigation commands
     /// move together.
     pub fn toggle_grouping(&mut self) {
-        let next = match self.group_by {
-            Some(_) => None,
-            None => self.configured_group_by.or(Some(SidebarGroupBy::Project)),
-        };
-        if let Err(error) = self
-            .host
-            .store()
-            .set_grouping(GroupingOverride::from_group_by(next))
-        {
+        let next = GroupingOverride::toggled(self.group_by, self.configured_group_by);
+        if let Err(error) = self.host.store().set_grouping(next) {
             warn!(%error, "failed to persist sidebar grouping");
         }
-        match crate::state::StateStore::new().and_then(|store| {
-            let mut settings = store.load_settings()?;
-            settings.sidebar_group_by = Some(super::group_by_option_value(next).to_string());
-            store.save_settings(&settings)
-        }) {
-            Ok(()) => {}
-            Err(error) => warn!(%error, "failed to persist sidebar grouping to settings"),
+        if let Err(error) = save_grouping(next) {
+            warn!(%error, "failed to persist sidebar grouping to settings");
         }
         super::daemon_ctrl::signal_daemon(&self.host);
     }

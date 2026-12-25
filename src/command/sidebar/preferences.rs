@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 
+use anyhow::Result;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::config::{Config, SidebarGroupBy, SidebarPosition};
@@ -40,6 +41,18 @@ impl GroupingOverride {
             None | Some(SidebarGroupBy::None) => Self::Flat,
             Some(group_by) => Self::By(group_by),
         }
+    }
+
+    /// The choice that switches `current` between one ungrouped list and the
+    /// configured grouping, or by project when the config has none.
+    pub(super) fn toggled(
+        current: Option<SidebarGroupBy>,
+        configured: Option<SidebarGroupBy>,
+    ) -> Self {
+        Self::from_group_by(match current {
+            Some(_) => None,
+            None => configured.or(Some(SidebarGroupBy::Project)),
+        })
     }
 
     /// The stored form, or `None` for no choice.
@@ -162,9 +175,47 @@ fn saved_setting(field: impl FnOnce(GlobalSettings) -> Option<String>) -> Option
     field(crate::state::StateStore::new().ok()?.load_settings().ok()?)
 }
 
+/// Change settings.json, keeping what `change` leaves alone.
+pub(super) fn update_saved_settings(change: impl FnOnce(&mut GlobalSettings)) -> Result<()> {
+    let store = crate::state::StateStore::new()?;
+    let mut settings = store.load_settings()?;
+    change(&mut settings);
+    store.save_settings(&settings)
+}
+
+/// Keep the filter in settings.json, so it survives a server restart.
+pub(super) fn save_filter(filter: SidebarFilterMode) -> Result<()> {
+    update_saved_settings(|settings| {
+        settings.sidebar_filter = Some(filter.as_str().to_string());
+    })
+}
+
+/// Keep the grouping in settings.json, so it survives a server restart.
+pub(super) fn save_grouping(grouping: GroupingOverride) -> Result<()> {
+    update_saved_settings(|settings| {
+        settings.sidebar_group_by = grouping.value().map(String::from);
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grouping_toggles_between_flat_and_the_configured_grouping() {
+        let session = Some(SidebarGroupBy::Session);
+        let toggled = GroupingOverride::toggled;
+
+        assert_eq!(toggled(session, session), GroupingOverride::Flat);
+        assert_eq!(
+            toggled(None, session),
+            GroupingOverride::By(SidebarGroupBy::Session)
+        );
+        assert_eq!(
+            toggled(None, None),
+            GroupingOverride::By(SidebarGroupBy::Project)
+        );
+    }
 
     #[test]
     fn grouping_round_trips_through_its_stored_form() {
