@@ -492,6 +492,20 @@ impl App {
         self.apply_filters();
     }
 
+    /// Whether a modal is open. The row context menu is not one of these: it
+    /// takes mouse input itself, where a modal ignores the mouse.
+    pub(crate) fn has_modal(&self) -> bool {
+        self.sweep_progress.is_some()
+            || self.show_help
+            || self.pending_kill_pane_id.is_some()
+            || self.pending_remove.is_some()
+            || self.pending_base_picker.is_some()
+            || self.pending_project_picker.is_some()
+            || self.pending_sweep.is_some()
+            || self.pending_add_worktree.is_some()
+            || self.pending_command_palette.is_some()
+    }
+
     pub(crate) fn keymap_context(&self) -> Context {
         match &self.view_mode {
             ViewMode::Dashboard => match self.active_tab {

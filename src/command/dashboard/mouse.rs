@@ -57,7 +57,7 @@ pub(super) fn handle_mouse_event(app: &mut App, mouse: MouseEvent) -> bool {
     if let Some(result) = handle_row_context_mouse(app, mouse) {
         return result;
     }
-    if has_modal(app) {
+    if app.has_modal() {
         return false;
     }
 
@@ -216,18 +216,6 @@ fn worktree_context_commands() -> Vec<PaletteCommand> {
             action: Action::RemoveSelectedWorktree,
         },
     ]
-}
-
-fn has_modal(app: &App) -> bool {
-    app.sweep_progress.is_some()
-        || app.show_help
-        || app.pending_kill_pane_id.is_some()
-        || app.pending_remove.is_some()
-        || app.pending_base_picker.is_some()
-        || app.pending_project_picker.is_some()
-        || app.pending_sweep.is_some()
-        || app.pending_add_worktree.is_some()
-        || app.pending_command_palette.is_some()
 }
 
 fn activate_target(app: &mut App, target: MouseTarget) -> bool {

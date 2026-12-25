@@ -38,16 +38,7 @@ pub use self::help::{
 pub fn ui(f: &mut Frame, app: &mut App) {
     app.terminal_area = f.area();
 
-    let has_modal = app.sweep_progress.is_some()
-        || app.show_help
-        || app.pending_kill_pane_id.is_some()
-        || app.pending_remove.is_some()
-        || app.pending_base_picker.is_some()
-        || app.pending_project_picker.is_some()
-        || app.pending_sweep.is_some()
-        || app.pending_add_worktree.is_some()
-        || app.pending_command_palette.is_some()
-        || app.pending_row_context.is_some();
+    let has_modal = app.has_modal() || app.pending_row_context.is_some();
 
     match &mut app.view_mode {
         ViewMode::Dashboard => render_dashboard(f, app, has_modal),
