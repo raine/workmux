@@ -483,18 +483,17 @@ fn handle_connection(stream: TcpStream, ctx: &RpcContext) -> Result<()> {
             // on the host. Git native hooks are also disabled in handle_merge via
             // core.hooksPath=/dev/null to prevent a compromised guest from planting
             // hooks in the bind-mounted .git/hooks/ directory.
-            handle_merge(
+            let merge = MergeArgs {
                 name,
-                into.as_deref(),
+                into: into.as_deref(),
                 rebase,
                 squash,
                 ignore_uncommitted,
                 keep,
                 cleanup,
                 notification,
-                ctx,
-                &mut writer,
-            )?;
+            };
+            handle_merge(&merge, ctx, &mut writer)?;
             continue;
         }
 
@@ -897,40 +896,41 @@ fn handle_node_spawn(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn merge_command(
-    name: &str,
-    into: Option<&str>,
+/// The parts of a guest's merge request that the host honors.
+struct MergeArgs<'a> {
+    name: &'a str,
+    into: Option<&'a str>,
     rebase: bool,
     squash: bool,
     ignore_uncommitted: bool,
     keep: bool,
     cleanup: bool,
     notification: bool,
-    ctx: &RpcContext,
-) -> std::process::Command {
+}
+
+fn merge_command(merge: &MergeArgs, ctx: &RpcContext) -> std::process::Command {
     let mut cmd = host_workmux_command(ctx);
     cmd.arg("merge");
 
-    if let Some(target) = into {
+    if let Some(target) = merge.into {
         cmd.args(["--into", target]);
     }
-    if rebase {
+    if merge.rebase {
         cmd.arg("--rebase");
     }
-    if squash {
+    if merge.squash {
         cmd.arg("--squash");
     }
-    if ignore_uncommitted {
+    if merge.ignore_uncommitted {
         cmd.arg("--ignore-uncommitted");
     }
-    if keep {
+    if merge.keep {
         cmd.arg("--keep");
     }
-    if cleanup {
+    if merge.cleanup {
         cmd.arg("--cleanup");
     }
-    if notification {
+    if merge.notification {
         cmd.arg("--notification");
     }
 
@@ -938,37 +938,15 @@ fn merge_command(
     // children independent of repository Git policy across sandbox backends.
     cmd.args(["--no-verify", "--no-hooks"]);
     disable_git_hooks(&mut cmd);
-    cmd.arg("--").arg(name);
+    cmd.arg("--").arg(merge.name);
     cmd.current_dir(&ctx.worktree_path);
     cmd
 }
 
-#[allow(clippy::too_many_arguments)]
-fn handle_merge(
-    name: &str,
-    into: Option<&str>,
-    rebase: bool,
-    squash: bool,
-    ignore_uncommitted: bool,
-    keep: bool,
-    cleanup: bool,
-    notification: bool,
-    ctx: &RpcContext,
-    writer: &mut impl Write,
-) -> Result<()> {
+fn handle_merge(merge: &MergeArgs, ctx: &RpcContext, writer: &mut impl Write) -> Result<()> {
     use std::process::Stdio;
 
-    let mut cmd = merge_command(
-        name,
-        into,
-        rebase,
-        squash,
-        ignore_uncommitted,
-        keep,
-        cleanup,
-        notification,
-        ctx,
-    );
+    let mut cmd = merge_command(merge, ctx);
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
 
@@ -2133,14 +2111,16 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = test_context(tmp.path());
         let cmd = merge_command(
-            "--config=/tmp/guest.yaml",
-            Some("main"),
-            true,
-            false,
-            true,
-            false,
-            true,
-            true,
+            &MergeArgs {
+                name: "--config=/tmp/guest.yaml",
+                into: Some("main"),
+                rebase: true,
+                squash: false,
+                ignore_uncommitted: true,
+                keep: false,
+                cleanup: true,
+                notification: true,
+            },
             &ctx,
         );
         let args = command_args(&cmd);
