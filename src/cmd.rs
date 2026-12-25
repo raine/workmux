@@ -54,9 +54,9 @@ impl<'a> Cmd<'a> {
         self
     }
 
-    /// Execute the command and return the output
-    /// Returns an error if the command fails (non-zero exit code)
-    pub fn run(self) -> Result<Output> {
+    /// Spawn the command and wait for its output, whatever its exit code.
+    /// `label` names the calling method in trace events.
+    fn output(&self, label: &str) -> Result<Output> {
         let Cmd {
             command,
             args,
@@ -65,11 +65,10 @@ impl<'a> Cmd<'a> {
             env_remove,
         } = self;
         let workdir_display = workdir.map(|p| p.display().to_string());
+        trace!(command, args = ?args, workdir = ?workdir_display, "cmd:{label} start");
 
-        trace!(command, args = ?args, workdir = ?workdir_display, "cmd:run start");
-
-        let mut cmd = if command == "git" {
-            crate::git::unattended_git(workdir)?
+        let mut cmd = if *command == "git" {
+            crate::git::unattended_git(*workdir)?
         } else {
             let mut command = Command::new(command);
             if let Some(dir) = workdir {
@@ -77,13 +76,20 @@ impl<'a> Cmd<'a> {
             }
             command
         };
-        cmd.envs(env);
+        cmd.envs(env.iter().copied());
         for key in env_remove {
             cmd.env_remove(key);
         }
-        let output = cmd.args(&args).output().with_context(|| {
-            format!("Failed to execute command: {} {}", command, args.join(" "))
-        })?;
+        cmd.args(args)
+            .output()
+            .with_context(|| format!("Failed to execute command: {} {}", command, args.join(" ")))
+    }
+
+    /// Execute the command and return the output
+    /// Returns an error if the command fails (non-zero exit code)
+    pub fn run(self) -> Result<Output> {
+        let output = self.output("run")?;
+        let Cmd { command, args, .. } = self;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -114,35 +120,8 @@ impl<'a> Cmd<'a> {
     /// Execute the command, returning Ok(true) if it succeeds, Ok(false) if it fails
     /// This is useful for commands that are used as checks (e.g., git rev-parse --verify)
     pub fn run_as_check(self) -> Result<bool> {
-        let Cmd {
-            command,
-            args,
-            workdir,
-            env,
-            env_remove,
-        } = self;
-        let workdir_display = workdir.map(|p| p.display().to_string());
-        trace!(command, args = ?args, workdir = ?workdir_display, "cmd:check start");
-
-        let mut cmd = if command == "git" {
-            crate::git::unattended_git(workdir)?
-        } else {
-            let mut command = Command::new(command);
-            if let Some(dir) = workdir {
-                command.current_dir(dir);
-            }
-            command
-        };
-        cmd.envs(env);
-        for key in env_remove {
-            cmd.env_remove(key);
-        }
-        let output = cmd.args(&args).output().with_context(|| {
-            format!("Failed to execute command: {} {}", command, args.join(" "))
-        })?;
-
-        let success = output.status.success();
-        trace!(command, success, "cmd:check result");
+        let success = self.output("check")?.status.success();
+        trace!(command = self.command, success, "cmd:check result");
         Ok(success)
     }
 }
