@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, anyhow};
 use nix::fcntl::{Flock, FlockArg};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::OpenOptions;
@@ -1309,107 +1310,82 @@ fn list_prs_for_branches_rest(
     Ok(map)
 }
 
-/// Get the path to the PR status cache file
-fn get_pr_cache_path() -> Result<PathBuf> {
+const PR_CACHE_FILE: &str = "pr_status_cache.json";
+const CHECK_CACHE_FILE: &str = "check_status_cache.json";
+
+fn status_cache_path(file: &str) -> Result<PathBuf> {
     let cache_dir = crate::xdg::cache_dir()?;
     std::fs::create_dir_all(&cache_dir)?;
-    Ok(cache_dir.join("pr_status_cache.json"))
+    Ok(cache_dir.join(file))
+}
+
+fn load_status_cache<T: DeserializeOwned>(file: &str) -> HashMap<PathBuf, HashMap<String, T>> {
+    if let Ok(path) = status_cache_path(file)
+        && path.exists()
+        && let Ok(content) = std::fs::read_to_string(&path)
+    {
+        return serde_json::from_str(&content).unwrap_or_default();
+    }
+    HashMap::new()
+}
+
+/// Merge `statuses` into the cache file under a lock. Repositories without
+/// entries are removed, and ones absent from `statuses` are kept.
+fn save_status_cache<T: Clone + Serialize + DeserializeOwned>(
+    file: &str,
+    statuses: &HashMap<PathBuf, HashMap<String, T>>,
+) {
+    let Ok(path) = status_cache_path(file) else {
+        return;
+    };
+    let lock_path = path.with_extension("json.lock");
+    let lock_file = match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+    {
+        Ok(file) => file,
+        Err(_) => return,
+    };
+    let Ok(_lock) = Flock::lock(lock_file, FlockArg::LockExclusive).map_err(|(_file, errno)| errno)
+    else {
+        return;
+    };
+
+    let mut merged = load_status_cache(file);
+    for (repo, entries) in statuses {
+        if entries.is_empty() {
+            merged.remove(repo);
+        } else {
+            merged.insert(repo.clone(), entries.clone());
+        }
+    }
+    let Ok(content) = serde_json::to_string(&merged) else {
+        return;
+    };
+    let _ = write_atomic(&path, content.as_bytes());
 }
 
 /// Load the PR status cache from disk
 pub fn load_pr_cache() -> HashMap<PathBuf, HashMap<String, PrSummary>> {
-    if let Ok(path) = get_pr_cache_path()
-        && path.exists()
-        && let Ok(content) = std::fs::read_to_string(&path)
-    {
-        return serde_json::from_str(&content).unwrap_or_default();
-    }
-    HashMap::new()
+    load_status_cache(PR_CACHE_FILE)
 }
 
 /// Save the PR status cache to disk
 pub fn save_pr_cache(statuses: &HashMap<PathBuf, HashMap<String, PrSummary>>) {
-    let Ok(path) = get_pr_cache_path() else {
-        return;
-    };
-    let lock_path = path.with_extension("json.lock");
-    let lock_file = match OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
-    {
-        Ok(file) => file,
-        Err(_) => return,
-    };
-    let Ok(_lock) = Flock::lock(lock_file, FlockArg::LockExclusive).map_err(|(_file, errno)| errno)
-    else {
-        return;
-    };
-
-    let mut merged = load_pr_cache();
-    for (repo, prs) in statuses {
-        if prs.is_empty() {
-            merged.remove(repo);
-        } else {
-            merged.insert(repo.clone(), prs.clone());
-        }
-    }
-    let Ok(content) = serde_json::to_string(&merged) else {
-        return;
-    };
-    let _ = write_atomic(&path, content.as_bytes());
+    save_status_cache(PR_CACHE_FILE, statuses);
 }
 
-fn get_check_cache_path() -> Result<PathBuf> {
-    let cache_dir = crate::xdg::cache_dir()?;
-    std::fs::create_dir_all(&cache_dir)?;
-    Ok(cache_dir.join("check_status_cache.json"))
-}
-
+/// Load the branch check cache from disk
 pub fn load_check_cache() -> HashMap<PathBuf, HashMap<String, CheckSummary>> {
-    if let Ok(path) = get_check_cache_path()
-        && path.exists()
-        && let Ok(content) = std::fs::read_to_string(&path)
-    {
-        return serde_json::from_str(&content).unwrap_or_default();
-    }
-    HashMap::new()
+    load_status_cache(CHECK_CACHE_FILE)
 }
 
+/// Save the branch check cache to disk
 pub fn save_check_cache(statuses: &HashMap<PathBuf, HashMap<String, CheckSummary>>) {
-    let Ok(path) = get_check_cache_path() else {
-        return;
-    };
-    let lock_path = path.with_extension("json.lock");
-    let lock_file = match OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
-    {
-        Ok(file) => file,
-        Err(_) => return,
-    };
-    let Ok(_lock) = Flock::lock(lock_file, FlockArg::LockExclusive).map_err(|(_file, errno)| errno)
-    else {
-        return;
-    };
-
-    let mut merged = load_check_cache();
-    for (repo, checks) in statuses {
-        if checks.is_empty() {
-            merged.remove(repo);
-        } else {
-            merged.insert(repo.clone(), checks.clone());
-        }
-    }
-    let Ok(content) = serde_json::to_string(&merged) else {
-        return;
-    };
-    let _ = write_atomic(&path, content.as_bytes());
+    save_status_cache(CHECK_CACHE_FILE, statuses);
 }
 
 #[cfg(test)]
