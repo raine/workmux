@@ -1,6 +1,5 @@
 //! Pure helper functions for agent data extraction and formatting.
 
-// Re-export shared display helpers so existing `agent::extract_*` paths keep working.
 pub use crate::agent_display::{extract_project_name, extract_worktree_name};
 
 /// Get elapsed seconds since the status timestamp.
@@ -14,11 +13,6 @@ pub fn format_duration(secs: u64) -> String {
     let mins = (secs % 3600) / 60;
     let secs = secs % 60;
     format!("{:02}:{:02}:{:02}", hours, mins, secs)
-}
-
-/// Format an age in seconds as a compact relative string (e.g., "2h", "3d", "1w").
-pub fn format_age(secs: u64) -> String {
-    crate::util::format_compact_age(secs)
 }
 
 #[cfg(test)]

@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashSet};
 use crate::agent_display::strip_oc_title_prefix;
 use crate::config::{AgentColumn, ThemeMode};
 
+use super::super::agent;
 use super::super::app::{App, ChasmTip, DashboardTab};
 use super::super::footer::{
     FooterHint, agent_footer_hints, footer_cmd, footer_line, footer_pipe, place_remote_tip,
@@ -503,7 +504,7 @@ fn render_table(f: &mut Frame, app: &mut App, area: Rect) {
             let status_spans = app.get_status_display(agent);
             let elapsed = app.get_elapsed(agent);
             let duration = elapsed
-                .map(|d| app.format_duration(d))
+                .map(agent::format_duration)
                 .unwrap_or_else(|| "-".to_string());
             let duration_line = format::elapsed_time_line(duration, elapsed, &app.palette);
 

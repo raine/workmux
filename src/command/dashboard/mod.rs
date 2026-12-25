@@ -68,11 +68,6 @@ use self::mouse::handle_mouse_event;
 use self::spinner::SPINNER_FRAME_COUNT;
 use self::ui::ui;
 
-/// Determine the current keymap context based on app state.
-fn get_context(app: &App) -> Context {
-    app.keymap_context()
-}
-
 fn enter_terminal(mut writer: impl io::Write) -> io::Result<()> {
     execute!(
         writer,
@@ -323,7 +318,7 @@ fn handle_terminal_event(
     }
 
     if let Event::Paste(text) = &event {
-        if get_context(app) == Context::DashboardInput {
+        if app.keymap_context() == Context::DashboardInput {
             app.paste_text_to_selected(text);
             app.refresh_preview();
             *last_preview_refresh = std::time::Instant::now();
@@ -547,7 +542,7 @@ fn handle_terminal_event(
     }
 
     // Get current context and map key to action
-    let ctx = get_context(app);
+    let ctx = app.keymap_context();
 
     // Special case: EnterPatchMode only works in WIP diff view (not branch diff)
     if ctx == Context::DiffNormal

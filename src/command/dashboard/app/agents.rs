@@ -483,10 +483,6 @@ impl App {
         }
     }
 
-    pub fn format_duration(&self, secs: u64) -> String {
-        agent::format_duration(secs)
-    }
-
     pub fn is_stale(&self, agent: &AgentPane) -> bool {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)

@@ -13,11 +13,6 @@ use super::super::keymap::{Context, help_rows};
 use super::popup::{centered_rect, popup_block, render_popup};
 use super::theme::ThemePalette;
 
-/// Determine the current keymap context for help display.
-fn get_help_context(app: &App) -> Context {
-    app.keymap_context()
-}
-
 /// Get the title for the help overlay based on context.
 fn context_title(ctx: Context) -> &'static str {
     match ctx {
@@ -247,7 +242,7 @@ fn render_batch(
 
 /// Render the help overlay.
 pub fn render_help(f: &mut Frame, app: &App) {
-    let ctx = get_help_context(app);
+    let ctx = app.keymap_context();
     let title = context_title(ctx);
     let keybindings = help_rows(ctx, app.config.dashboard.input_exit_key());
 

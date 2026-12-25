@@ -122,7 +122,7 @@ pub fn render_worktree_table(f: &mut Frame, app: &mut App, area: Rect) {
                 .unwrap_or(0);
             let age = wt
                 .created_at
-                .map(|ts| agent::format_age(now.saturating_sub(ts)));
+                .map(|ts| crate::util::format_compact_age(now.saturating_sub(ts)));
 
             WorktreeRowData {
                 marked: app.marked.iter().any(|m| m.path == wt.path),

@@ -506,6 +506,7 @@ impl App {
             || self.pending_command_palette.is_some()
     }
 
+    /// The keymap context for the current view, tab and input mode.
     pub(crate) fn keymap_context(&self) -> Context {
         match &self.view_mode {
             ViewMode::Dashboard => match self.active_tab {

@@ -332,7 +332,7 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
 
         // Command palette
         Action::ShowCommandPalette => {
-            let ctx = super::get_context(app);
+            let ctx = app.keymap_context();
             let commands = palette_commands(ctx, app);
             app.pending_command_palette = Some(CommandPaletteState {
                 commands,
