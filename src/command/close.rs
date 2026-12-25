@@ -235,25 +235,10 @@ fn run_sandbox_guest_with_client(
 }
 
 fn run_via_rpc_impl(name: &str, client: &mut crate::sandbox::rpc::RpcClient) -> Result<()> {
-    use crate::sandbox::rpc::{RpcRequest, RpcResponse};
-    use std::io::Write;
-
-    client.send(&RpcRequest::Close {
+    let request = crate::sandbox::rpc::RpcRequest::Close {
         name: name.to_string(),
-    })?;
-
-    loop {
-        let response = client.recv()?;
-        match response {
-            RpcResponse::Output { message } => {
-                print!("{}", message);
-                std::io::stdout().flush().ok();
-            }
-            RpcResponse::Ok => return Ok(()),
-            RpcResponse::Error { message } => anyhow::bail!("{}", message),
-            other => anyhow::bail!("Unexpected RPC response: {:?}", other),
-        }
-    }
+    };
+    super::stream_rpc(client, &request)
 }
 
 /// The remote workspace whose window the command runs in. Its panes run

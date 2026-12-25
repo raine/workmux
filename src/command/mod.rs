@@ -38,8 +38,11 @@ pub mod uninstall;
 pub mod update;
 pub mod wait;
 
-use anyhow::{Context, Result, anyhow};
+use std::io::Write;
 
+use anyhow::{Context, Result, anyhow, bail};
+
+use crate::sandbox::rpc::{RpcClient, RpcRequest, RpcResponse};
 use crate::{config::Config, workflow::SetupOptions};
 
 /// Represents the different phases where hooks can be executed
@@ -77,6 +80,23 @@ pub fn announce_hooks(config: &Config, options: Option<&SetupOptions>, phase: Ho
                 println!("Running pre-remove commands...");
             }
             should_run
+        }
+    }
+}
+
+/// Send `request` to the sandbox host and print its output until it reports
+/// success or failure.
+fn stream_rpc(client: &mut RpcClient, request: &RpcRequest) -> Result<()> {
+    client.send(request)?;
+    loop {
+        match client.recv()? {
+            RpcResponse::Output { message } => {
+                print!("{message}");
+                std::io::stdout().flush().ok();
+            }
+            RpcResponse::Ok => return Ok(()),
+            RpcResponse::Error { message } => bail!("{message}"),
+            other => bail!("Unexpected RPC response: {other:?}"),
         }
     }
 }

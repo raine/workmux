@@ -48,24 +48,14 @@ pub fn run(
 
 /// Ask the sandbox supervisor to remove this workspace, printing its output.
 fn run_via_rpc(name: &str, force: bool) -> Result<()> {
-    use crate::sandbox::rpc::{RpcClient, RpcRequest, RpcResponse};
+    use crate::sandbox::rpc::{RpcClient, RpcRequest};
 
     let mut client = RpcClient::from_env()?;
-    client.send(&RpcRequest::Remove {
+    let request = RpcRequest::Remove {
         name: name.to_string(),
         force,
-    })?;
-    loop {
-        match client.recv()? {
-            RpcResponse::Output { message } => {
-                print!("{message}");
-                io::stdout().flush().ok();
-            }
-            RpcResponse::Ok => return Ok(()),
-            RpcResponse::Error { message } => anyhow::bail!("{message}"),
-            _ => {}
-        }
-    }
+    };
+    super::stream_rpc(&mut client, &request)
 }
 
 /// Remove specific worktrees provided by user (or current if empty)

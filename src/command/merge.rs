@@ -158,11 +158,10 @@ pub fn run(args: MergeArgs) -> Result<()> {
 
 /// Run merge via RPC when inside a sandbox guest.
 fn run_via_rpc(name: String, args: MergeArgs) -> Result<()> {
-    use crate::sandbox::rpc::{RpcClient, RpcRequest, RpcResponse};
-    use std::io::Write;
+    use crate::sandbox::rpc::{RpcClient, RpcRequest};
 
     let mut client = RpcClient::from_env()?;
-    client.send(&RpcRequest::Merge {
+    let request = RpcRequest::Merge {
         name,
         into: args.into,
         rebase: args.rebase,
@@ -173,21 +172,6 @@ fn run_via_rpc(name: String, args: MergeArgs) -> Result<()> {
         no_verify: args.no_verify,
         no_hooks: args.no_hooks,
         notification: args.notification,
-    })?;
-
-    // Read streaming responses until we get a terminal Ok or Error
-    loop {
-        let response = client.recv()?;
-        match response {
-            RpcResponse::Output { message } => {
-                print!("{}", message);
-                std::io::stdout().flush().ok();
-            }
-            RpcResponse::Ok => return Ok(()),
-            RpcResponse::Error { message } => {
-                anyhow::bail!("{}", message);
-            }
-            _ => {}
-        }
-    }
+    };
+    super::stream_rpc(&mut client, &request)
 }
