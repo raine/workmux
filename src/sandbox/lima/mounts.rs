@@ -339,7 +339,7 @@ fn generate_mounts_with_state_root(
     }
 
     // Mount per-VM state directory for workmux state
-    if let Ok(state_dir) = lima_state_dir(vm_name) {
+    if let Ok(state_dir) = lima_state_dir_with_root(vm_name, state_root) {
         let guest_path = lima_guest_home()
             .map(|h| h.join(".workmux-state"))
             .unwrap_or_else(|| state_dir.clone());
@@ -568,6 +568,15 @@ mod tests {
             "host path should be per-VM: {}",
             src
         );
+    }
+
+    #[test]
+    fn test_state_mount_is_created_under_the_given_state_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mounts = project_mounts_for_test(tmp.path(), "test-vm", "claude");
+        let state_dir = tmp.path().join("lima/test-vm");
+        assert!(mounts.iter().any(|m| m.host_path == state_dir));
+        assert!(state_dir.is_dir());
     }
 
     #[test]
