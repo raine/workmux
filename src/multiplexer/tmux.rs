@@ -664,17 +664,6 @@ impl TmuxBackend {
         self.active_window_id(&session_id)
     }
 
-    /// Get the default shell configured in tmux.
-    fn get_default_shell_internal(&self) -> Result<String> {
-        let output = self.tmux_query(&["show-option", "-gqv", "default-shell"])?;
-        let shell = output.trim();
-        if shell.is_empty() {
-            Ok("/bin/bash".to_string())
-        } else {
-            Ok(shell.to_string())
-        }
-    }
-
     /// Execute a shell script via tmux run-shell.
     fn run_shell(&self, script: &str) -> Result<()> {
         let escaped_script = script.replace('#', "##");
@@ -712,11 +701,6 @@ impl TmuxBackend {
         format!("'{}'", value.replace('\'', r#"'\''"#))
     }
 
-    /// Clear the window status display (status bar icon).
-    fn clear_window_status_internal(&self, pane_id: &str) {
-        let _ = self.tmux_cmd(&["set-option", "-uw", "-t", pane_id, "@workmux_status"]);
-    }
-
     /// Updates a single tmux format option for the target window to include workmux status.
     fn update_format_option(&self, pane: &str, option: &str) -> Result<()> {
         // Read current format. Try window-level first, fall back to global.
@@ -752,66 +736,6 @@ impl TmuxBackend {
             self.tmux_cmd(&["set-option", "-w", "-t", pane, option, &new_format])?;
         }
         Ok(())
-    }
-
-    /// Internal split pane implementation.
-    fn split_pane_internal(
-        &self,
-        target_pane_id: &str,
-        direction: &ConfigSplitDirection,
-        working_dir: &Path,
-        size: Option<u16>,
-        percentage: Option<u8>,
-        shell_command: Option<&str>,
-    ) -> Result<String> {
-        let split_arg = match direction {
-            ConfigSplitDirection::Horizontal => "-h",
-            ConfigSplitDirection::Vertical => "-v",
-            ConfigSplitDirection::Stacked => {
-                return Err(anyhow!(
-                    "split: stacked is only supported by the Zellij backend"
-                ));
-            }
-        };
-
-        let working_dir_str = working_dir
-            .to_str()
-            .ok_or_else(|| anyhow!("Working directory path contains non-UTF8 characters"))?;
-
-        let mut cmd = self.tmux_command().args(&[
-            "split-window",
-            split_arg,
-            "-t",
-            target_pane_id,
-            "-c",
-            working_dir_str,
-            "-P",
-            "-F",
-            "#{pane_id}",
-        ]);
-
-        let size_arg;
-        if let Some(p) = percentage {
-            size_arg = format!("{}%", p);
-            cmd = cmd.args(&["-l", &size_arg]);
-        } else if let Some(s) = size {
-            size_arg = s.to_string();
-            cmd = cmd.args(&["-l", &size_arg]);
-        }
-
-        // Wrap in sh -c "..." to ensure POSIX evaluation even when tmux's
-        // default-shell is a non-POSIX shell like nushell.
-        let wrapped;
-        if let Some(script) = shell_command {
-            wrapped = format!("sh -c \"{}\"", util::escape_for_double_quotes(script));
-            cmd = cmd.arg(&wrapped);
-        }
-
-        let new_pane_id = cmd
-            .run_and_capture_stdout()
-            .context("Failed to split pane")?;
-
-        Ok(new_pane_id.trim().to_string())
     }
 
     fn shell_window_command(&self, command: &str, full_name: &str) -> Result<String> {
@@ -1513,7 +1437,13 @@ impl Multiplexer for TmuxBackend {
     // === Shell ===
 
     fn get_default_shell(&self) -> Result<String> {
-        self.get_default_shell_internal()
+        let output = self.tmux_query(&["show-option", "-gqv", "default-shell"])?;
+        let shell = output.trim();
+        if shell.is_empty() {
+            Ok("/bin/bash".to_string())
+        } else {
+            Ok(shell.to_string())
+        }
     }
 
     fn create_handshake(&self) -> Result<Box<dyn PaneHandshake>> {
@@ -1581,7 +1511,7 @@ impl Multiplexer for TmuxBackend {
     }
 
     fn clear_status(&self, pane_id: &str) -> Result<()> {
-        self.clear_window_status_internal(pane_id);
+        let _ = self.tmux_cmd(&["set-option", "-uw", "-t", pane_id, "@workmux_status"]);
         let _ = self.tmux_cmd(&["set-option", "-up", "-t", pane_id, "@workmux_pane_status"]);
         let _ = self.tmux_cmd(&["set-option", "-up", "-t", pane_id, "@workmux_ack_status"]);
         Ok(())
@@ -1596,13 +1526,60 @@ impl Multiplexer for TmuxBackend {
     fn split_pane(
         &self,
         target_pane_id: &str,
-        direction: &crate::config::SplitDirection,
-        cwd: &Path,
+        direction: &ConfigSplitDirection,
+        working_dir: &Path,
         size: Option<u16>,
         percentage: Option<u8>,
-        command: Option<&str>,
+        shell_command: Option<&str>,
     ) -> Result<String> {
-        self.split_pane_internal(target_pane_id, direction, cwd, size, percentage, command)
+        let split_arg = match direction {
+            ConfigSplitDirection::Horizontal => "-h",
+            ConfigSplitDirection::Vertical => "-v",
+            ConfigSplitDirection::Stacked => {
+                return Err(anyhow!(
+                    "split: stacked is only supported by the Zellij backend"
+                ));
+            }
+        };
+
+        let working_dir_str = working_dir
+            .to_str()
+            .ok_or_else(|| anyhow!("Working directory path contains non-UTF8 characters"))?;
+
+        let mut cmd = self.tmux_command().args(&[
+            "split-window",
+            split_arg,
+            "-t",
+            target_pane_id,
+            "-c",
+            working_dir_str,
+            "-P",
+            "-F",
+            "#{pane_id}",
+        ]);
+
+        let size_arg;
+        if let Some(p) = percentage {
+            size_arg = format!("{}%", p);
+            cmd = cmd.args(&["-l", &size_arg]);
+        } else if let Some(s) = size {
+            size_arg = s.to_string();
+            cmd = cmd.args(&["-l", &size_arg]);
+        }
+
+        // Wrap in sh -c "..." to ensure POSIX evaluation even when tmux's
+        // default-shell is a non-POSIX shell like nushell.
+        let wrapped;
+        if let Some(script) = shell_command {
+            wrapped = format!("sh -c \"{}\"", util::escape_for_double_quotes(script));
+            cmd = cmd.arg(&wrapped);
+        }
+
+        let new_pane_id = cmd
+            .run_and_capture_stdout()
+            .context("Failed to split pane")?;
+
+        Ok(new_pane_id.trim().to_string())
     }
 
     // === State Reconciliation ===
