@@ -150,7 +150,7 @@ pub fn setup_environment(
         // windows config is session-mode only (validated at config load time)
         windows.clone()
     } else {
-        // Legacy: wrap panes in a single window plan
+        // Without a windows config, panes describe a single window
         let panes = config.panes.clone();
         vec![WindowConfig { name: None, panes }]
     };

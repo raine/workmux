@@ -21,8 +21,6 @@ const TARGET_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const TARGET_CLOSE_RETRIES: u32 = 20;
 const DEFERRED_TARGET_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Find all windows matching the base handle pattern (including duplicates).
-/// Matches: {prefix}{handle} and {prefix}{handle}-{N}
 /// Run pre-remove hooks with environment variables set.
 fn run_pre_remove_hooks(
     context: &WorkflowContext,
@@ -133,6 +131,9 @@ fn poll_bounded(mut condition: impl FnMut() -> Result<bool>) -> Result<()> {
     Ok(())
 }
 
+/// Find the windows belonging to a worktree. A `window_token` selects the
+/// windows owned by it; otherwise windows match by name, including duplicates:
+/// {prefix}{target_name} and {prefix}{target_name}-{N}
 fn find_matching_window_targets(
     mux: &dyn Multiplexer,
     prefix: &str,
