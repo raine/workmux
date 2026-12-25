@@ -158,7 +158,8 @@ def pinned_node_binary(workmux_exe_path: Path) -> Path:
         shutil.copy2(workmux_exe_path, partial)
         partial.replace(pinned)
         for stale in directory.glob("workmux-dev-*"):
-            if stale != pinned:
+            # A .partial file is another worker's copy, about to be renamed.
+            if stale != pinned and stale.suffix != ".partial":
                 stale.unlink(missing_ok=True)
     return pinned
 
