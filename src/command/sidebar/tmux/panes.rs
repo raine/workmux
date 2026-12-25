@@ -280,30 +280,41 @@ fn create_sidebars_from_window_output(
     }
 }
 
+/// A sidebar about to be removed, with the layout its window takes after.
+struct RemovedSidebar {
+    window_id: String,
+    pane_id: String,
+    layout: Option<String>,
+}
+
+/// Compute the layouts while the sidebars are still open.
 fn compute_sidebar_layouts(
     tmux: &TmuxHost,
-    sidebars: &[(String, String)],
+    sidebars: Vec<(String, String)>,
     position: SidebarPosition,
-) -> Vec<Option<String>> {
+) -> Vec<RemovedSidebar> {
     sidebars
-        .iter()
-        .map(|(window_id, pane_id)| layout_after_sidebar_remove(tmux, window_id, pane_id, position))
+        .into_iter()
+        .map(|(window_id, pane_id)| RemovedSidebar {
+            layout: layout_after_sidebar_remove(tmux, &window_id, &pane_id, position),
+            window_id,
+            pane_id,
+        })
         .collect()
 }
 
-fn kill_panes_and_apply_layouts(
-    tmux: &TmuxHost,
-    sidebars: &[(String, String)],
-    layouts: &[Option<String>],
-) {
-    for (_, pane_id) in sidebars {
-        let _ = tmux.cmd().args(&["kill-pane", "-t", pane_id]).run();
+fn kill_panes_and_apply_layouts(tmux: &TmuxHost, sidebars: &[RemovedSidebar]) {
+    for sidebar in sidebars {
+        let _ = tmux
+            .cmd()
+            .args(&["kill-pane", "-t", &sidebar.pane_id])
+            .run();
     }
-    for (i, (window_id, _)) in sidebars.iter().enumerate() {
-        if let Some(layout) = &layouts[i] {
+    for sidebar in sidebars {
+        if let Some(layout) = &sidebar.layout {
             let _ = tmux
                 .cmd()
-                .args(&["select-layout", "-t", window_id, layout])
+                .args(&["select-layout", "-t", &sidebar.window_id, layout])
                 .run();
         }
     }
@@ -314,32 +325,26 @@ fn kill_panes_and_apply_layouts(
 pub(crate) fn kill_sidebars_in_session(tmux: &TmuxHost, session_id: &str) {
     let config = crate::config::Config::load(None).unwrap_or_default();
     let position = read_sidebar_position(&tmux.host(), &config);
-    let output = tmux
-        .cmd()
-        .args(&[
-            "list-panes",
-            "-a",
-            "-F",
-            "#{session_id} #{window_id} #{pane_id} #{@workmux_role}",
-        ])
-        .run_and_capture_stdout()
-        .unwrap_or_default();
+    let sidebars = list_sidebar_panes_in_session(tmux, session_id);
 
-    let session_sidebars: Vec<(String, String)> = output
-        .lines()
-        .filter_map(|line| {
-            let mut parts = line.splitn(4, ' ');
-            let sid = parts.next()?;
-            let window_id = parts.next()?;
-            let pane_id = parts.next()?;
-            let role = parts.next()?.trim();
-            (role == SIDEBAR_ROLE_VALUE && sid == session_id)
-                .then(|| (window_id.to_string(), pane_id.to_string()))
-        })
-        .collect();
+    let sidebars = compute_sidebar_layouts(tmux, sidebars, position);
+    kill_panes_and_apply_layouts(tmux, &sidebars);
+}
 
-    let layouts = compute_sidebar_layouts(tmux, &session_sidebars, position);
-    kill_panes_and_apply_layouts(tmux, &session_sidebars, &layouts);
+/// The (window_id, pane_id) of a `#{window_id} #{pane_id} #{@workmux_role}`
+/// line, if it describes a sidebar.
+fn parse_sidebar_pane(line: &str) -> Option<(String, String)> {
+    let (window_id, rest) = line.split_once(' ')?;
+    let (pane_id, role) = rest.split_once(' ')?;
+    (role.trim() == SIDEBAR_ROLE_VALUE).then(|| (window_id.to_string(), pane_id.to_string()))
+}
+
+/// Like `parse_sidebar_pane`, for a line that starts with the session id.
+fn parse_sidebar_pane_in_session(line: &str, session_id: &str) -> Option<(String, String)> {
+    let (line_session_id, pane) = line.split_once(' ')?;
+    (line_session_id == session_id)
+        .then(|| parse_sidebar_pane(pane))
+        .flatten()
 }
 
 /// Find all sidebar panes across all windows. Returns (window_id, pane_id) pairs.
@@ -355,14 +360,25 @@ pub(crate) fn list_sidebar_panes(tmux: &TmuxHost) -> Vec<(String, String)> {
         .run_and_capture_stdout()
         .unwrap_or_default();
 
+    output.lines().filter_map(parse_sidebar_pane).collect()
+}
+
+/// Find the sidebar panes in one session. Returns (window_id, pane_id) pairs.
+fn list_sidebar_panes_in_session(tmux: &TmuxHost, session_id: &str) -> Vec<(String, String)> {
+    let output = tmux
+        .cmd()
+        .args(&[
+            "list-panes",
+            "-a",
+            "-F",
+            "#{session_id} #{window_id} #{pane_id} #{@workmux_role}",
+        ])
+        .run_and_capture_stdout()
+        .unwrap_or_default();
+
     output
         .lines()
-        .filter_map(|line| {
-            let (window_id, rest) = line.split_once(' ')?;
-            let (pane_id, role) = rest.split_once(' ')?;
-            (role.trim() == SIDEBAR_ROLE_VALUE)
-                .then(|| (window_id.to_string(), pane_id.to_string()))
-        })
+        .filter_map(|line| parse_sidebar_pane_in_session(line, session_id))
         .collect()
 }
 
@@ -376,12 +392,8 @@ pub(crate) fn kill_all_sidebars_and_restore_layouts(tmux: &TmuxHost) {
     let position = read_sidebar_position(&tmux.host(), &config);
     let sidebars = list_sidebar_panes(tmux);
 
-    let layouts = compute_sidebar_layouts(tmux, &sidebars, position);
-    kill_panes_and_apply_layouts(tmux, &sidebars, &layouts);
-}
-
-fn is_own_sidebar(pane_id: &str, own_pane_id: &str) -> bool {
-    pane_id == own_pane_id
+    let sidebars = compute_sidebar_layouts(tmux, sidebars, position);
+    kill_panes_and_apply_layouts(tmux, &sidebars);
 }
 
 /// Shut down sidebars (called when any sidebar quits).
@@ -402,33 +414,11 @@ pub(crate) fn shutdown_all_sidebars(tmux: &TmuxHost, identity: &HostIdentity) {
 
     let sidebars = match &scope {
         SidebarScope::Sessions(ids) => {
-            let our_sid = our_session_id;
-            let output = tmux
-                .cmd()
-                .args(&[
-                    "list-panes",
-                    "-a",
-                    "-F",
-                    "#{session_id} #{window_id} #{pane_id} #{@workmux_role}",
-                ])
-                .run_and_capture_stdout()
-                .unwrap_or_default();
-            let sidebars: Vec<_> = output
-                .lines()
-                .filter_map(|line| {
-                    let mut parts = line.splitn(4, ' ');
-                    let sid = parts.next()?;
-                    let wid = parts.next()?;
-                    let pid = parts.next()?;
-                    let role = parts.next()?.trim();
-                    (role == SIDEBAR_ROLE_VALUE && sid == our_sid)
-                        .then(|| (wid.to_string(), pid.to_string()))
-                })
-                .collect();
+            let sidebars = list_sidebar_panes_in_session(tmux, our_session_id);
 
             // Update scope: remove our session from the set
             let mut remaining = ids.clone();
-            remaining.remove(our_sid);
+            remaining.remove(our_session_id);
             if remaining.is_empty() {
                 super::set_scope(tmux, &SidebarScope::Off);
             } else {
@@ -440,26 +430,12 @@ pub(crate) fn shutdown_all_sidebars(tmux: &TmuxHost, identity: &HostIdentity) {
         _ => list_sidebar_panes(tmux),
     };
 
-    let layouts = compute_sidebar_layouts(tmux, &sidebars, position);
+    let (ours, others): (Vec<_>, Vec<_>) = compute_sidebar_layouts(tmux, sidebars, position)
+        .into_iter()
+        .partition(|sidebar| sidebar.pane_id == our_pane);
+    let our_layout = ours.into_iter().next().and_then(|sidebar| sidebar.layout);
 
-    let other_sidebars: Vec<(String, String)> = sidebars
-        .iter()
-        .filter(|(_, pane_id)| !is_own_sidebar(pane_id, our_pane))
-        .cloned()
-        .collect();
-    let other_layouts: Vec<Option<String>> = sidebars
-        .iter()
-        .enumerate()
-        .filter(|(_, (_, pane_id))| !is_own_sidebar(pane_id, our_pane))
-        .map(|(i, _)| layouts[i].clone())
-        .collect();
-    let our_layout = sidebars
-        .iter()
-        .enumerate()
-        .find(|(_, (_, pane_id))| is_own_sidebar(pane_id, our_pane))
-        .and_then(|(i, _)| layouts[i].clone());
-
-    kill_panes_and_apply_layouts(tmux, &other_sidebars, &other_layouts);
+    kill_panes_and_apply_layouts(tmux, &others);
 
     // Full cleanup only if no scoped sessions remain (or global mode)
     let remaining_scope = super::current_scope(tmux);
@@ -585,9 +561,28 @@ mod tests {
     }
 
     #[test]
-    fn own_sidebar_matches_captured_pane_id() {
-        assert!(is_own_sidebar("%12", "%12"));
-        assert!(!is_own_sidebar("%13", "%12"));
+    fn sidebar_listing_keeps_only_sidebar_panes() {
+        let sidebar = Some(("@1".to_string(), "%2".to_string()));
+
+        assert_eq!(parse_sidebar_pane("@1 %2 sidebar"), sidebar);
+        assert_eq!(parse_sidebar_pane("@1 %2 "), None);
+        assert_eq!(parse_sidebar_pane("@1 %2 other"), None);
+        assert_eq!(parse_sidebar_pane("@1 %2"), None);
+    }
+
+    #[test]
+    fn sidebar_listing_matches_the_whole_session_id() {
+        let sidebar = Some(("@1".to_string(), "%2".to_string()));
+
+        assert_eq!(
+            parse_sidebar_pane_in_session("$1 @1 %2 sidebar", "$1"),
+            sidebar
+        );
+        assert_eq!(
+            parse_sidebar_pane_in_session("$10 @1 %2 sidebar", "$1"),
+            None
+        );
+        assert_eq!(parse_sidebar_pane_in_session("$1 @1 %2 ", "$1"), None);
     }
 
     #[test]
