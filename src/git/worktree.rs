@@ -525,40 +525,21 @@ pub fn get_all_worktree_meta_key_in(
 }
 
 /// Batch-load all worktree modes, optionally in a specific workdir.
+/// Any value other than `session` counts as window mode.
 pub fn get_all_worktree_modes_in(
     workdir: Option<&Path>,
 ) -> std::collections::HashMap<String, MuxMode> {
-    let output = super::git_in(workdir)
-        .args(&[
-            "config",
-            "--local",
-            "--get-regexp",
-            r"^workmux\.worktree\..*\.mode$",
-        ])
-        .run_and_capture_stdout()
-        .unwrap_or_default();
-
-    let mut modes = std::collections::HashMap::new();
-    for line in output.lines() {
-        // Format: "workmux.worktree.<handle>.mode <value>"
-        let parts: Vec<&str> = line.splitn(2, ' ').collect();
-        if parts.len() == 2 {
-            let key = parts[0];
-            let value = parts[1].trim();
-            // Extract handle from "workmux.worktree.<handle>.mode"
-            if let Some(rest) = key.strip_prefix("workmux.worktree.")
-                && let Some(handle) = rest.strip_suffix(".mode")
-            {
-                let mode = if value == "session" {
-                    MuxMode::Session
-                } else {
-                    MuxMode::Window
-                };
-                modes.insert(handle.to_string(), mode);
-            }
-        }
-    }
-    modes
+    get_all_worktree_meta_key_in(workdir, "mode")
+        .into_iter()
+        .map(|(handle, mode)| {
+            let mode = if mode == "session" {
+                MuxMode::Session
+            } else {
+                MuxMode::Window
+            };
+            (handle, mode)
+        })
+        .collect()
 }
 
 /// Remove worktree metadata using an explicitly identified repository.
