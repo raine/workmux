@@ -1,7 +1,8 @@
 //! Scope filter for the dashboard agent list.
 
 use crate::multiplexer::AgentPane;
-use crate::state::StateStore;
+
+use super::settings::{load_settings, update_settings};
 
 /// Whether the dashboard shows all agents or only those in the current session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -22,16 +23,8 @@ impl ScopeMode {
         }
     }
 
-    /// Get the display label for the scope mode
+    /// The name shown in the footer and saved in the settings
     pub fn label(&self) -> &'static str {
-        match self {
-            ScopeMode::All => "all",
-            ScopeMode::Session => "session",
-        }
-    }
-
-    /// Convert to string for storage.
-    fn as_str(&self) -> &'static str {
         match self {
             ScopeMode::All => "all",
             ScopeMode::Session => "session",
@@ -55,9 +48,7 @@ impl ScopeMode {
 
     /// Load scope mode from StateStore.
     pub fn load() -> Self {
-        StateStore::new()
-            .ok()
-            .and_then(|store| store.load_settings().ok())
+        load_settings()
             .and_then(|s| s.dashboard_scope)
             .map(|s| Self::from_str(&s))
             .unwrap_or_default()
@@ -65,12 +56,7 @@ impl ScopeMode {
 
     /// Save scope mode to StateStore.
     pub fn save(&self) {
-        if let Ok(store) = StateStore::new()
-            && let Ok(mut settings) = store.load_settings()
-        {
-            settings.dashboard_scope = Some(self.as_str().to_string());
-            let _ = store.save_settings(&settings);
-        }
+        update_settings(|settings| settings.dashboard_scope = Some(self.label().to_string()));
     }
 }
 
@@ -116,7 +102,7 @@ mod tests {
     #[test]
     fn test_roundtrip_strings() {
         for mode in [ScopeMode::All, ScopeMode::Session] {
-            assert_eq!(ScopeMode::from_str(mode.as_str()), mode);
+            assert_eq!(ScopeMode::from_str(mode.label()), mode);
         }
     }
 

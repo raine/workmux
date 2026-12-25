@@ -1,6 +1,6 @@
 //! Sort mode logic for the dashboard agent list.
 
-use crate::state::StateStore;
+use super::settings::{load_settings, update_settings};
 
 /// Available sort modes for the agent list
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -27,18 +27,8 @@ impl SortMode {
         }
     }
 
-    /// Get the display name for the sort mode
+    /// The name shown in the footer and saved in the settings
     pub fn label(&self) -> &'static str {
-        match self {
-            SortMode::Priority => "priority",
-            SortMode::Project => "project",
-            SortMode::Recency => "recency",
-            SortMode::Natural => "natural",
-        }
-    }
-
-    /// Convert to string for storage.
-    fn as_str(&self) -> &'static str {
         match self {
             SortMode::Priority => "priority",
             SortMode::Project => "project",
@@ -59,21 +49,14 @@ impl SortMode {
 
     /// Load sort mode from StateStore, falling back to `default` when unset.
     pub fn load_with_default(default: Self) -> Self {
-        StateStore::new()
-            .ok()
-            .and_then(|store| store.load_settings().ok())
+        load_settings()
             .map(|s| Self::parse(&s.sort_mode))
             .unwrap_or(default)
     }
 
     /// Save sort mode to StateStore.
     pub fn save(&self) {
-        if let Ok(store) = StateStore::new()
-            && let Ok(mut settings) = store.load_settings()
-        {
-            settings.sort_mode = self.as_str().to_string();
-            let _ = store.save_settings(&settings);
-        }
+        update_settings(|settings| settings.sort_mode = self.label().to_string());
     }
 }
 
@@ -95,15 +78,12 @@ impl WorktreeSortMode {
         }
     }
 
+    /// The name shown in the footer and saved in the settings
     pub fn label(&self) -> &'static str {
         match self {
             WorktreeSortMode::Natural => "natural",
             WorktreeSortMode::Age => "age",
         }
-    }
-
-    fn as_str(&self) -> &'static str {
-        self.label()
     }
 
     fn from_str(s: &str) -> Self {
@@ -114,21 +94,14 @@ impl WorktreeSortMode {
     }
 
     pub fn load() -> Self {
-        StateStore::new()
-            .ok()
-            .and_then(|store| store.load_settings().ok())
+        load_settings()
             .and_then(|s| s.worktree_sort_mode)
             .map(|s| Self::from_str(&s))
             .unwrap_or_default()
     }
 
     pub fn save(&self) {
-        if let Ok(store) = StateStore::new()
-            && let Ok(mut settings) = store.load_settings()
-        {
-            settings.worktree_sort_mode = Some(self.as_str().to_string());
-            let _ = store.save_settings(&settings);
-        }
+        update_settings(|settings| settings.worktree_sort_mode = Some(self.label().to_string()));
     }
 }
 

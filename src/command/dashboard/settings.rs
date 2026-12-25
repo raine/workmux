@@ -1,51 +1,47 @@
 //! Dashboard settings persistence using StateStore.
 
-use crate::state::StateStore;
+use crate::state::{GlobalSettings, StateStore};
+
+/// The saved settings, or `None` when they cannot be read.
+pub(super) fn load_settings() -> Option<GlobalSettings> {
+    StateStore::new().ok()?.load_settings().ok()
+}
+
+/// Change the saved settings. Failures are ignored: the dashboard works
+/// without them.
+pub(super) fn update_settings(change: impl FnOnce(&mut GlobalSettings)) {
+    if let Ok(store) = StateStore::new()
+        && let Ok(mut settings) = store.load_settings()
+    {
+        change(&mut settings);
+        let _ = store.save_settings(&settings);
+    }
+}
 
 /// Load hide_stale filter state from StateStore.
 pub fn load_hide_stale() -> bool {
-    StateStore::new()
-        .ok()
-        .and_then(|store| store.load_settings().ok())
-        .map(|s| s.hide_stale)
-        .unwrap_or(false)
+    load_settings().is_some_and(|s| s.hide_stale)
 }
 
 /// Save hide_stale filter state to StateStore.
 pub fn save_hide_stale(hide_stale: bool) {
-    if let Ok(store) = StateStore::new()
-        && let Ok(mut settings) = store.load_settings()
-    {
-        settings.hide_stale = hide_stale;
-        let _ = store.save_settings(&settings);
-    }
+    update_settings(|settings| settings.hide_stale = hide_stale);
 }
 
 /// Load preview size from StateStore.
 /// Returns None if not set (so config default can be used).
 pub fn load_preview_size() -> Option<u8> {
-    StateStore::new()
-        .ok()
-        .and_then(|store| store.load_settings().ok())
-        .and_then(|s| s.preview_size)
+    load_settings().and_then(|s| s.preview_size)
 }
 
 /// Save preview size to StateStore.
 pub fn save_preview_size(size: u8) {
-    if let Ok(store) = StateStore::new()
-        && let Ok(mut settings) = store.load_settings()
-    {
-        settings.preview_size = Some(size);
-        let _ = store.save_settings(&settings);
-    }
+    update_settings(|settings| settings.preview_size = Some(size));
 }
 
 /// Load last visited pane_id from StateStore.
 pub fn load_last_pane_id() -> Option<String> {
-    StateStore::new()
-        .ok()
-        .and_then(|store| store.load_settings().ok())
-        .and_then(|s| s.last_pane_id)
+    load_settings().and_then(|s| s.last_pane_id)
 }
 
 /// Save last visited pane_id to StateStore.
