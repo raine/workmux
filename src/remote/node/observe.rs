@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,7 @@ use crate::git::{GitStatus, GitStatusCache};
 use crate::multiplexer::{
     AgentPane, AgentStatus, EndReason, LivePaneInfo, Multiplexer, tmux::TmuxBackend,
 };
+use crate::remote::cache::now;
 use crate::remote::protocol::{WorkspaceIdentity, code, session_name};
 use crate::state::{AgentStateCache, StateStore};
 
@@ -191,13 +192,6 @@ fn is_graphics_query(title: &str) -> bool {
                 && value.bytes().all(|b| b.is_ascii_alphanumeric())
         })
     })
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or_default()
 }
 
 /// Reads the node across polls, keeping state files cached.
