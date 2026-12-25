@@ -619,6 +619,38 @@ mod tests {
     }
 
     #[test]
+    fn check_errors_name_the_agent_config_file() {
+        let temp = tempfile::tempdir().unwrap();
+        for (agent, file, name) in [
+            (Agent::Claude, "settings.json", "~/.claude/settings.json"),
+            (Agent::Codex, "hooks.json", "~/.codex/hooks.json"),
+            (Agent::Gemini, "settings.json", "~/.gemini/settings.json"),
+        ] {
+            let dir = temp.path().join(agent.name());
+            let path = dir.join(file);
+            std::fs::create_dir(&dir).unwrap();
+
+            std::fs::write(&path, "{").unwrap();
+            let parse_error = format!("{name} is not valid JSON");
+            assert_eq!(
+                check_in(agent, &dir).err().unwrap().to_string(),
+                parse_error
+            );
+            assert_eq!(
+                install_in(agent, &dir).unwrap_err().to_string(),
+                parse_error
+            );
+
+            // A directory in place of the file exists but cannot be read.
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            let read_error = format!("Failed to read {name}");
+            assert_eq!(check_in(agent, &dir).err().unwrap().to_string(), read_error);
+            assert_eq!(install_in(agent, &dir).unwrap_err().to_string(), read_error);
+        }
+    }
+
+    #[test]
     fn test_agent_name() {
         assert_eq!(Agent::Antigravity.name(), "Antigravity CLI");
         assert_eq!(Agent::Claude.name(), "Claude Code");

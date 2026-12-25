@@ -10,6 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{StatusCheck, UpdatePreview};
+use crate::agent_setup::json_config;
 
 const WORKMUX_GROUP: &str = "workmux-status";
 const REGISTER_COMMAND: &str = "workmux register-agent >/dev/null 2>&1 || true; printf '{}\\n'";
@@ -118,8 +119,8 @@ pub(crate) fn update_preview() -> Result<Option<UpdatePreview>> {
 
     Ok(Some(UpdatePreview {
         label: path.display().to_string(),
-        installed: serde_json::to_string_pretty(&installed)? + "\n",
-        bundled: serde_json::to_string_pretty(&bundled)? + "\n",
+        installed: json_config::to_pretty(&installed)?,
+        bundled: json_config::to_pretty(&bundled)?,
     }))
 }
 
@@ -215,7 +216,7 @@ fn write_json(path: &Path, value: &Value) -> Result<()> {
         fs::create_dir_all(parent)
             .with_context(|| format!("Failed to create {}", parent.display()))?;
     }
-    fs::write(path, serde_json::to_string_pretty(value)? + "\n")
+    json_config::write_pretty(path, value)
         .with_context(|| format!("Failed to write {}", path.display()))
 }
 

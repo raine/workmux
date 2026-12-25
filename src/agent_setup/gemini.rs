@@ -3,10 +3,9 @@
 //! Detects Gemini CLI via the `~/.gemini/` directory.
 //! Installs hooks by merging into `~/.gemini/settings.json`.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde_json::Value;
 use std::ffi::OsString;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{StatusCheck, UpdatePreview};
@@ -17,6 +16,9 @@ use crate::agent_setup::json_config::{
 
 /// Hooks configuration embedded at compile time.
 const HOOKS_JSON: &str = include_str!("../../resources/gemini/settings.json");
+
+const READ_CONTEXT: &str = "Failed to read ~/.gemini/settings.json";
+const PARSE_CONTEXT: &str = "~/.gemini/settings.json is not valid JSON";
 
 fn gemini_dir() -> Option<PathBuf> {
     gemini_dir_from_env(
@@ -71,17 +73,8 @@ fn check_at(path: &Path) -> Result<StatusCheck> {
         return Ok(StatusCheck::NotInstalled);
     }
 
-    let content = fs::read_to_string(path).context("Failed to read ~/.gemini/settings.json")?;
-    let config: Value =
-        serde_json::from_str(&content).context("~/.gemini/settings.json is not valid JSON")?;
-    let required = load_hooks()?;
-    if hooks::has_required_hook_commands(&config, &required) {
-        Ok(StatusCheck::Installed)
-    } else if hooks::has_workmux_hooks(&config) {
-        Ok(StatusCheck::UpdateAvailable)
-    } else {
-        Ok(StatusCheck::NotInstalled)
-    }
+    let config = json_config::read_json(path, READ_CONTEXT, PARSE_CONTEXT)?;
+    Ok(json_config::hook_status(&config, &load_hooks()?))
 }
 
 /// Remove workmux hooks from Gemini CLI settings.json.
@@ -121,17 +114,8 @@ pub(crate) fn update_preview() -> Result<Option<UpdatePreview>> {
     let Some(path) = settings_path().filter(|path| path.exists()) else {
         return Ok(None);
     };
-    let content = fs::read_to_string(&path).context("Failed to read ~/.gemini/settings.json")?;
-    let installed: Value =
-        serde_json::from_str(&content).context("~/.gemini/settings.json is not valid JSON")?;
-    let mut bundled = installed.clone();
-    hooks::merge_missing_hook_commands(&mut bundled, &load_hooks()?)?;
-
-    Ok(Some(UpdatePreview {
-        label: path.display().to_string(),
-        installed: serde_json::to_string_pretty(&installed)? + "\n",
-        bundled: serde_json::to_string_pretty(&bundled)? + "\n",
-    }))
+    let installed = json_config::read_json(&path, READ_CONTEXT, PARSE_CONTEXT)?;
+    json_config::merged_hooks_preview(&path, &installed, &load_hooks()?).map(Some)
 }
 
 fn install_at(path: &Path) -> Result<()> {
@@ -139,8 +123,8 @@ fn install_at(path: &Path) -> Result<()> {
         path,
         &load_hooks()?,
         &JsonHookInstallSpec {
-            read_context: "Failed to read ~/.gemini/settings.json",
-            parse_context: "~/.gemini/settings.json is not valid JSON",
+            read_context: READ_CONTEXT,
+            parse_context: PARSE_CONTEXT,
             write_context: "Failed to write ~/.gemini/settings.json",
             mkdir_context: "Failed to create ~/.gemini/ directory",
             empty_root: EmptyJsonRoot::HooksObject,
@@ -169,6 +153,7 @@ pub(crate) fn install_dir(dir: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn gemini_root_uses_cli_home_then_legacy_config_dir() {

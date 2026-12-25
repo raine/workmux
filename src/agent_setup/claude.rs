@@ -3,7 +3,7 @@
 //! Detects Claude Code via the Claude config directory.
 //! Installs hooks by merging into Claude Code settings.json.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -15,6 +15,9 @@ use crate::agent_setup::json_config::{
 
 /// Hooks extracted from `.claude-plugin/plugin.json` at compile time.
 const PLUGIN_JSON: &str = include_str!("../../.claude-plugin/plugin.json");
+
+const READ_CONTEXT: &str = "Failed to read ~/.claude/settings.json";
+const PARSE_CONTEXT: &str = "~/.claude/settings.json is not valid JSON";
 
 fn claude_dir_from_config(home: PathBuf, config_dir: Option<std::ffi::OsString>) -> PathBuf {
     config_dir
@@ -59,11 +62,7 @@ pub(crate) fn check_dir(dir: &Path) -> Result<StatusCheck> {
         return Ok(StatusCheck::NotInstalled);
     }
 
-    let content =
-        std::fs::read_to_string(&path).context("Failed to read ~/.claude/settings.json")?;
-
-    let settings: Value =
-        serde_json::from_str(&content).context("~/.claude/settings.json is not valid JSON")?;
+    let settings = json_config::read_json(&path, READ_CONTEXT, PARSE_CONTEXT)?;
 
     Ok(check_settings(&settings))
 }
@@ -81,14 +80,7 @@ fn check_settings(settings: &Value) -> StatusCheck {
 
     // Manual installations must contain every bundled command in its event and matcher scope.
     let required_hooks = load_hooks_from_plugin().expect("embedded Claude hooks are valid");
-    if hooks::has_required_hook_commands(settings, &required_hooks) {
-        return StatusCheck::Installed;
-    }
-    if hooks::has_workmux_hooks(settings) {
-        return StatusCheck::UpdateAvailable;
-    }
-
-    StatusCheck::NotInstalled
+    json_config::hook_status(settings, &required_hooks)
 }
 
 /// Remove workmux hooks from Claude Code settings.json.
@@ -128,18 +120,8 @@ pub(crate) fn update_preview() -> Result<Option<UpdatePreview>> {
     let Some(path) = settings_path().filter(|path| path.exists()) else {
         return Ok(None);
     };
-    let content =
-        std::fs::read_to_string(&path).context("Failed to read ~/.claude/settings.json")?;
-    let installed: Value =
-        serde_json::from_str(&content).context("~/.claude/settings.json is not valid JSON")?;
-    let mut bundled = installed.clone();
-    hooks::merge_missing_hook_commands(&mut bundled, &load_hooks_from_plugin()?)?;
-
-    Ok(Some(UpdatePreview {
-        label: path.display().to_string(),
-        installed: serde_json::to_string_pretty(&installed)? + "\n",
-        bundled: serde_json::to_string_pretty(&bundled)? + "\n",
-    }))
+    let installed = json_config::read_json(&path, READ_CONTEXT, PARSE_CONTEXT)?;
+    json_config::merged_hooks_preview(&path, &installed, &load_hooks_from_plugin()?).map(Some)
 }
 
 /// Install workmux hooks into `~/.claude/settings.json`.
@@ -158,8 +140,8 @@ pub(crate) fn install_dir(dir: &Path) -> Result<String> {
         &path,
         &load_hooks_from_plugin()?,
         &JsonHookInstallSpec {
-            read_context: "Failed to read ~/.claude/settings.json",
-            parse_context: "~/.claude/settings.json is not valid JSON",
+            read_context: READ_CONTEXT,
+            parse_context: PARSE_CONTEXT,
             write_context: "Failed to write ~/.claude/settings.json",
             mkdir_context: "Failed to create ~/.claude/ directory",
             empty_root: EmptyJsonRoot::Object,

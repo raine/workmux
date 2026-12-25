@@ -52,14 +52,7 @@ pub(crate) fn check_dir(dir: &Path) -> Result<StatusCheck> {
 }
 
 pub(crate) fn update_preview() -> Result<Option<UpdatePreview>> {
-    let Some(path) = extension_path().filter(|path| path.exists()) else {
-        return Ok(None);
-    };
-    Ok(Some(UpdatePreview {
-        label: path.display().to_string(),
-        installed: extension_file::normalize_documentation_link(&std::fs::read_to_string(&path)?),
-        bundled: extension_file::normalize_documentation_link(EXTENSION_SOURCE),
-    }))
+    extension_file::update_preview(extension_path(), EXTENSION_SOURCE)
 }
 
 /// Install workmux extension for pi.

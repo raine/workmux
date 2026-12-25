@@ -5,18 +5,19 @@
 //! Grok's hook runner discovers JSON files in `~/.grok/hooks/` automatically,
 //! so no feature flag or config.toml change is required.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde_json::Value;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{StatusCheck, UpdatePreview};
-use crate::agent_setup::hooks;
 use crate::agent_setup::json_config::{
     self, EmptyJsonRoot, JsonHookInstallSpec, JsonHookUninstallSpec,
 };
 
 const HOOKS_JSON: &str = include_str!("../../.grok/hooks/workmux-status.json");
+
+const READ_CONTEXT: &str = "Failed to read grok hooks file";
+const PARSE_CONTEXT: &str = "grok hooks file is not valid JSON";
 
 fn grok_dir() -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("GROK_HOME")
@@ -54,17 +55,9 @@ fn check_at(path: &Path) -> Result<StatusCheck> {
         return Ok(StatusCheck::NotInstalled);
     }
 
-    let content = fs::read_to_string(path).context("Failed to read grok hooks file")?;
-    let config: Value =
-        serde_json::from_str(&content).context("grok hooks file is not valid JSON")?;
+    let config = json_config::read_json(path, READ_CONTEXT, PARSE_CONTEXT)?;
 
-    if hooks::has_required_hook_commands(&config, &load_hooks()?) {
-        Ok(StatusCheck::Installed)
-    } else if hooks::has_workmux_hooks(&config) {
-        Ok(StatusCheck::UpdateAvailable)
-    } else {
-        Ok(StatusCheck::NotInstalled)
-    }
+    Ok(json_config::hook_status(&config, &load_hooks()?))
 }
 
 pub fn uninstall() -> Result<String> {
@@ -100,17 +93,8 @@ pub(crate) fn update_preview() -> Result<Option<UpdatePreview>> {
     let Some(path) = hooks_path().filter(|path| path.exists()) else {
         return Ok(None);
     };
-    let content = fs::read_to_string(&path).context("Failed to read grok hooks file")?;
-    let installed: Value =
-        serde_json::from_str(&content).context("grok hooks file is not valid JSON")?;
-    let mut bundled = installed.clone();
-    hooks::merge_missing_hook_commands(&mut bundled, &load_hooks()?)?;
-
-    Ok(Some(UpdatePreview {
-        label: path.display().to_string(),
-        installed: serde_json::to_string_pretty(&installed)? + "\n",
-        bundled: serde_json::to_string_pretty(&bundled)? + "\n",
-    }))
+    let installed = json_config::read_json(&path, READ_CONTEXT, PARSE_CONTEXT)?;
+    json_config::merged_hooks_preview(&path, &installed, &load_hooks()?).map(Some)
 }
 
 fn install_hooks_at(path: &Path) -> Result<()> {
@@ -118,8 +102,8 @@ fn install_hooks_at(path: &Path) -> Result<()> {
         path,
         &load_hooks()?,
         &JsonHookInstallSpec {
-            read_context: "Failed to read grok hooks file",
-            parse_context: "grok hooks file is not valid JSON",
+            read_context: READ_CONTEXT,
+            parse_context: PARSE_CONTEXT,
             write_context: "Failed to write grok hooks file",
             mkdir_context: "Failed to create ~/.grok/hooks/ directory",
             empty_root: EmptyJsonRoot::HooksObject,
@@ -138,6 +122,8 @@ pub fn install() -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_setup::hooks;
+    use std::fs;
 
     #[test]
     fn test_hooks_json_is_valid() {

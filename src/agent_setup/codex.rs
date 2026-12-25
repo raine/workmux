@@ -25,6 +25,9 @@ use crate::agent_setup::json_config::{
 /// Hooks configuration embedded at compile time.
 const HOOKS_JSON: &str = include_str!("../../resources/codex/hooks/workmux-status.json");
 
+const READ_CONTEXT: &str = "Failed to read ~/.codex/hooks.json";
+const PARSE_CONTEXT: &str = "~/.codex/hooks.json is not valid JSON";
+
 fn codex_dir() -> Option<PathBuf> {
     codex_dir_from_env(
         home::home_dir(),
@@ -80,20 +83,13 @@ fn check_at(hooks_path: &Path, config_path: &Path) -> Result<StatusCheck> {
         return Ok(StatusCheck::NotInstalled);
     }
 
-    let content = fs::read_to_string(hooks_path).context("Failed to read ~/.codex/hooks.json")?;
-    let config: Value =
-        serde_json::from_str(&content).context("~/.codex/hooks.json is not valid JSON")?;
+    let config = json_config::read_json(hooks_path, READ_CONTEXT, PARSE_CONTEXT)?;
 
-    let required = load_hooks()?;
-    if hooks::has_required_hook_commands(&config, &required)
-        && hooks_feature_enabled_at(config_path)?
-    {
-        Ok(StatusCheck::Installed)
-    } else if hooks::has_workmux_hooks(&config) {
-        Ok(StatusCheck::UpdateAvailable)
-    } else {
-        Ok(StatusCheck::NotInstalled)
+    let status = json_config::hook_status(&config, &load_hooks()?);
+    if matches!(status, StatusCheck::Installed) && !hooks_feature_enabled_at(config_path)? {
+        return Ok(StatusCheck::UpdateAvailable);
     }
+    Ok(status)
 }
 
 #[cfg(test)]
@@ -150,15 +146,12 @@ pub(crate) fn update_preview() -> Result<Option<UpdatePreview>> {
         return Ok(None);
     }
 
-    let hooks_content =
-        fs::read_to_string(&hooks_path).context("Failed to read ~/.codex/hooks.json")?;
-    let installed_hooks: Value =
-        serde_json::from_str(&hooks_content).context("~/.codex/hooks.json is not valid JSON")?;
+    let installed_hooks = json_config::read_json(&hooks_path, READ_CONTEXT, PARSE_CONTEXT)?;
     let mut bundled_hooks = installed_hooks.clone();
     normalize_subagent_stop_status(&mut bundled_hooks);
     hooks::merge_missing_hook_commands(&mut bundled_hooks, &load_hooks()?)?;
-    let installed_hooks = serde_json::to_string_pretty(&installed_hooks)? + "\n";
-    let bundled_hooks = serde_json::to_string_pretty(&bundled_hooks)? + "\n";
+    let installed_hooks = json_config::to_pretty(&installed_hooks)?;
+    let bundled_hooks = json_config::to_pretty(&bundled_hooks)?;
 
     let installed_config = if config_path.exists() {
         fs::read_to_string(&config_path).context("Failed to read ~/.codex/config.toml")?
@@ -303,12 +296,9 @@ fn normalize_installed_hooks(path: &Path) -> Result<()> {
         return Ok(());
     }
 
-    let content = fs::read_to_string(path).context("Failed to read ~/.codex/hooks.json")?;
-    let mut config: Value =
-        serde_json::from_str(&content).context("~/.codex/hooks.json is not valid JSON")?;
+    let mut config = json_config::read_json(path, READ_CONTEXT, PARSE_CONTEXT)?;
     if normalize_subagent_stop_status(&mut config) {
-        let output = serde_json::to_string_pretty(&config)?;
-        fs::write(path, output + "\n").context("Failed to write ~/.codex/hooks.json")?;
+        json_config::write_pretty(path, &config).context("Failed to write ~/.codex/hooks.json")?;
     }
     Ok(())
 }
@@ -319,8 +309,8 @@ fn install_hooks_at(path: &Path) -> Result<()> {
         path,
         &load_hooks()?,
         &JsonHookInstallSpec {
-            read_context: "Failed to read ~/.codex/hooks.json",
-            parse_context: "~/.codex/hooks.json is not valid JSON",
+            read_context: READ_CONTEXT,
+            parse_context: PARSE_CONTEXT,
             write_context: "Failed to write ~/.codex/hooks.json",
             mkdir_context: "Failed to create ~/.codex/ directory",
             empty_root: EmptyJsonRoot::HooksObject,

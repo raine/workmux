@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::fs;
 use std::path::Path;
 
+use super::{StatusCheck, UpdatePreview};
 use crate::agent_setup::hooks;
 
 /// Root value seeded when a hook config file does not exist yet.
@@ -72,8 +73,7 @@ pub fn json_hook_install_with(
     merge: fn(&mut Value, &Value) -> Result<()>,
 ) -> Result<()> {
     let mut config: Value = if path.exists() {
-        let content = fs::read_to_string(path).context(spec.read_context.to_string())?;
-        serde_json::from_str(&content).context(spec.parse_context.to_string())?
+        read_json(path, spec.read_context, spec.parse_context)?
     } else {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).context(spec.mkdir_context.to_string())?;
@@ -83,15 +83,49 @@ pub fn json_hook_install_with(
 
     merge(&mut config, hooks_to_add)?;
 
-    let output = serde_json::to_string_pretty(&config)?;
-    fs::write(path, output + "\n").context(spec.write_context.to_string())?;
+    write_pretty(path, &config).context(spec.write_context.to_string())
+}
 
+/// Read and parse a JSON file, describing failures with the caller's context.
+pub(super) fn read_json(path: &Path, read_context: &str, parse_context: &str) -> Result<Value> {
+    let content = fs::read_to_string(path).with_context(|| read_context.to_string())?;
+    serde_json::from_str(&content).with_context(|| parse_context.to_string())
+}
+
+/// Format JSON the way installed config files are written.
+pub(super) fn to_pretty(value: &Value) -> Result<String> {
+    Ok(serde_json::to_string_pretty(value)? + "\n")
+}
+
+pub(super) fn write_pretty(path: &Path, value: &Value) -> Result<()> {
+    fs::write(path, to_pretty(value)?)?;
     Ok(())
 }
 
-fn write_pretty(path: &Path, config: &Value) -> Result<()> {
-    fs::write(path, serde_json::to_string_pretty(config)? + "\n")?;
-    Ok(())
+/// Status of a config file whose hooks should include every `required` command.
+pub(super) fn hook_status(config: &Value, required: &Value) -> StatusCheck {
+    if hooks::has_required_hook_commands(config, required) {
+        StatusCheck::Installed
+    } else if hooks::has_workmux_hooks(config) {
+        StatusCheck::UpdateAvailable
+    } else {
+        StatusCheck::NotInstalled
+    }
+}
+
+/// Preview adding the missing `required` commands to the config at `path`.
+pub(super) fn merged_hooks_preview(
+    path: &Path,
+    installed: &Value,
+    required: &Value,
+) -> Result<UpdatePreview> {
+    let mut bundled = installed.clone();
+    hooks::merge_missing_hook_commands(&mut bundled, required)?;
+    Ok(UpdatePreview {
+        label: path.display().to_string(),
+        installed: to_pretty(installed)?,
+        bundled: to_pretty(&bundled)?,
+    })
 }
 
 /// Remove workmux hooks from a JSON config file.

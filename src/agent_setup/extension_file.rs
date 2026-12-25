@@ -2,9 +2,9 @@
 
 use anyhow::{Context, Result};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use super::StatusCheck;
+use super::{StatusCheck, UpdatePreview};
 
 /// Check whether an extension file contains the bundled source.
 pub fn check_installed(path: Option<&Path>, source: &str) -> Result<StatusCheck> {
@@ -26,7 +26,7 @@ pub fn check_installed(path: Option<&Path>, source: &str) -> Result<StatusCheck>
 
 /// Canonicalize the documentation link in the leading extension comment.
 /// Executable code and other comments remain significant for update detection.
-pub(super) fn normalize_documentation_link(source: &str) -> String {
+fn normalize_documentation_link(source: &str) -> String {
     let Some((header, rest)) = source.split_once("*/") else {
         return source.to_string();
     };
@@ -39,6 +39,18 @@ pub(super) fn normalize_documentation_link(source: &str) -> String {
         "\n * See: https://workmux.dev/guide/status-tracking\n",
     );
     format!("{header}*/{rest}")
+}
+
+/// Preview replacing an installed extension file with the bundled source.
+pub(super) fn update_preview(path: Option<PathBuf>, source: &str) -> Result<Option<UpdatePreview>> {
+    let Some(path) = path.filter(|path| path.exists()) else {
+        return Ok(None);
+    };
+    Ok(Some(UpdatePreview {
+        label: path.display().to_string(),
+        installed: normalize_documentation_link(&fs::read_to_string(&path)?),
+        bundled: normalize_documentation_link(source),
+    }))
 }
 
 /// Create parent directories and write an extension source file.
