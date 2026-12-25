@@ -335,17 +335,13 @@ impl SidebarStore {
         }
     }
 
-    /// Drop the daemon's runtime state, when it exits. On tmux this also unsets
-    /// the sidebar scope and wakes sleeping agents.
+    /// Drop the daemon's runtime state, when it exits. On tmux this also wakes
+    /// sleeping agents. The sidebar scope stays: the sidebar can still be on,
+    /// and an enabled sidebar without a scope counts as global.
     pub(super) fn clear_runtime(&self) {
         match self {
             Self::TmuxOptions(tmux) => {
-                for option in [
-                    DAEMON_PID_OPTION,
-                    AGENTS_OPTION,
-                    SLEEPING_OPTION,
-                    super::tmux::SCOPE_OPTION,
-                ] {
+                for option in [DAEMON_PID_OPTION, AGENTS_OPTION, SLEEPING_OPTION] {
                     let _ = tmux.set_option(option, None);
                 }
             }

@@ -47,7 +47,7 @@ const SIDEBAR_GLOBAL_OPTIONS: &[&str] = &[
 ];
 
 /// Global option holding the sidebar scope.
-pub(super) const SCOPE_OPTION: &str = "@workmux_sidebar_scope";
+const SCOPE_OPTION: &str = "@workmux_sidebar_scope";
 
 /// Window option holding the view a window's sidebar shows. It shares its name
 /// with the global `SCOPE_OPTION`; tmux keeps the two values apart, and code

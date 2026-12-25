@@ -3,6 +3,7 @@
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,14 @@ from .conftest import TmuxEnvironment, poll_until
 from .test_popup_navigation import attached_client
 
 pytestmark = pytest.mark.tmux_only
+
+
+def process_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 def test_quick_server_restart_registers_surviving_daemon(
@@ -226,3 +235,101 @@ def test_unknown_window_size_leaves_sidebars_alone(
         assert sidebar_widths(new_window) == [30]
     finally:
         env.run_command([str(workmux_exe_path), "sidebar", "off"])
+
+
+@pytest.mark.parametrize("scope", ["session", "global"])
+@pytest.mark.parametrize("stop", ["kill-session", "kill-pane", "sigterm"])
+def test_sidebar_scope_survives_daemon_exit(
+    mux_server: TmuxEnvironment, workmux_exe_path: Path, scope: str, stop: str
+):
+    env = mux_server
+    env.env["TMPDIR"] = "/tmp"
+    env.tmux(["set-environment", "-g", "TMPDIR", "/tmp"])
+    env.env["TMUX"] = f"{env.socket_path},0,0"
+    other_pane = env.runner_pane_id
+    assert other_pane is not None
+    sidebar_session, sidebar_session_pane = env.tmux(
+        ["new-session", "-d", "-P", "-F", "#{session_id} #{pane_id}", "/bin/sh"]
+    ).stdout.split()
+
+    def cli(pane: str, *args: str):
+        env.env["TMUX_PANE"] = pane
+        env.run_command([str(workmux_exe_path), *args])
+
+    def option(name: str):
+        return env.tmux(["show-option", "-gqv", name]).stdout.strip()
+
+    def daemon_pid():
+        return option("@workmux_sidebar_daemon_pid")
+
+    def sidebars(*target: str):
+        panes = env.tmux(
+            ["list-panes", *(target or ("-a",)), "-F", "#{pane_id} #{@workmux_role}"]
+        ).stdout.splitlines()
+        return [pane.split()[0] for pane in panes if pane.endswith(" sidebar")]
+
+    def new_window(session_pane: str):
+        session = env.tmux(
+            ["display-message", "-p", "-t", session_pane, "#{session_id}"]
+        ).stdout.strip()
+        return env.tmux(
+            ["new-window", "-d", "-t", f"{session}:", "-P", "-F", "#{window_id}"]
+            + ["/bin/sh"]
+        ).stdout.strip()
+
+    def new_session():
+        return env.tmux(
+            ["new-session", "-d", "-P", "-F", "#{window_id}", "/bin/sh"]
+        ).stdout.strip()
+
+    flags = ["--session"] if scope == "session" else []
+    cli(sidebar_session_pane, "sidebar", *flags, "on")
+    try:
+        expected_scope = sidebar_session if scope == "session" else "global"
+        assert option("@workmux_sidebar_scope") == expected_scope
+        assert sidebars("-t", sidebar_session_pane)
+        assert bool(sidebars("-t", other_pane)) == (scope == "global")
+        pid = daemon_pid()
+        assert pid.isdecimal()
+
+        if stop == "sigterm":
+            os.kill(int(pid), signal.SIGTERM)
+        else:
+            if stop == "kill-session":
+                env.tmux(["kill-session", "-t", sidebar_session])
+            for pane in sidebars():
+                env.tmux(["kill-pane", "-t", pane])
+        # Without clients the daemon exits by itself after 10 seconds. Clearing
+        # its PID is the first step of the cleanup, so wait for the process.
+        assert poll_until(lambda: not process_exists(int(pid)), timeout=25)
+
+        for window in (new_window(other_pane), new_session()):
+            if scope == "global":
+                assert poll_until(lambda: bool(sidebars("-t", window)), timeout=10)
+            else:
+                # The hook runs in the background; running its command again
+                # shows what it decides.
+                cli(other_pane, "_sidebar-sync", "--window", window)
+                assert sidebars("-t", window) == []
+
+        assert option("@workmux_sidebar_scope") == expected_scope
+
+        if stop != "kill-session":
+            window = new_window(sidebar_session_pane)
+            assert poll_until(lambda: bool(sidebars("-t", window)), timeout=10)
+
+        if scope == "session":
+            # A leftover scope does not get in the way of another session.
+            cli(other_pane, "sidebar", "--session", "on")
+            assert sidebars("-t", other_pane)
+            window = new_session()
+            cli(other_pane, "_sidebar-sync", "--window", window)
+            assert sidebars("-t", window) == []
+            cli(other_pane, "sidebar", "on")
+            assert option("@workmux_sidebar_scope") == "global"
+            assert sidebars("-t", window)
+    finally:
+        cli(other_pane, "sidebar", "off")
+    assert sidebars() == []
+    assert option("@workmux_sidebar_scope") == ""
+    assert option("@workmux_sidebar_enabled") == ""
