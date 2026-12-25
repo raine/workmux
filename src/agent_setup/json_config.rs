@@ -56,16 +56,7 @@ fn empty_root_value(empty_root: EmptyJsonRoot) -> Value {
     }
 }
 
-/// Read or seed a JSON config file, merge hooks, and write pretty JSON.
-pub fn json_hook_install(
-    path: &Path,
-    hooks_to_add: &Value,
-    spec: &JsonHookInstallSpec<'_>,
-) -> Result<()> {
-    json_hook_install_with(path, hooks_to_add, spec, hooks::merge_hook_groups)
-}
-
-/// Install JSON hooks using the caller's merge semantics.
+/// Read or seed a JSON config file, merge hooks with `merge`, and write pretty JSON.
 pub fn json_hook_install_with(
     path: &Path,
     hooks_to_add: &Value,

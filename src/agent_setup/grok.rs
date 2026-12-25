@@ -10,6 +10,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 use super::{StatusCheck, UpdatePreview};
+use crate::agent_setup::hooks;
 use crate::agent_setup::json_config::{
     self, EmptyJsonRoot, JsonHookInstallSpec, JsonHookUninstallSpec,
 };
@@ -98,7 +99,7 @@ pub(crate) fn update_preview() -> Result<Option<UpdatePreview>> {
 }
 
 fn install_hooks_at(path: &Path) -> Result<()> {
-    json_config::json_hook_install(
+    json_config::json_hook_install_with(
         path,
         &load_hooks()?,
         &JsonHookInstallSpec {
@@ -108,6 +109,7 @@ fn install_hooks_at(path: &Path) -> Result<()> {
             mkdir_context: "Failed to create ~/.grok/hooks/ directory",
             empty_root: EmptyJsonRoot::HooksObject,
         },
+        hooks::merge_missing_hook_commands,
     )
 }
 
@@ -122,7 +124,6 @@ pub fn install() -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_setup::hooks;
     use std::fs;
 
     #[test]
@@ -217,6 +218,38 @@ mod tests {
                 .flat_map(|group| group["hooks"].as_array().unwrap())
                 .any(|hook| hook["command"] == "python3 my-hook.py")
         );
+    }
+
+    #[test]
+    fn test_install_writes_the_preview_and_keeps_user_hooks_in_workmux_group() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("workmux-status.json");
+        let mut config: Value = serde_json::from_str(HOOKS_JSON).unwrap();
+        config["hooks"]
+            .as_object_mut()
+            .unwrap()
+            .remove("Notification");
+        config["hooks"]["Stop"][0]["hooks"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "type": "command",
+                "command": "python3 my-hook.py"
+            }));
+        fs::write(&path, serde_json::to_string_pretty(&config).unwrap()).unwrap();
+        let preview =
+            json_config::merged_hooks_preview(&path, &config, &load_hooks().unwrap()).unwrap();
+
+        install_hooks_at(&path).unwrap();
+
+        let written = fs::read_to_string(&path).unwrap();
+        assert_eq!(written, preview.bundled);
+        let installed: Value = serde_json::from_str(&written).unwrap();
+        assert_eq!(installed["hooks"]["Stop"], config["hooks"]["Stop"]);
+        assert!(matches!(check_at(&path).unwrap(), StatusCheck::Installed));
+
+        install_hooks_at(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), written);
     }
 
     #[test]
