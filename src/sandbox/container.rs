@@ -287,32 +287,6 @@ pub fn build_docker_run_args(
     )
 }
 
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-fn build_docker_run_args_with_state_dir(
-    command: &str,
-    config: &SandboxConfig,
-    agent: &str,
-    worktree_root: &Path,
-    pane_cwd: &Path,
-    extra_envs: &[(&str, &str)],
-    shim_host_dir: Option<&Path>,
-    network_deny: bool,
-    state_root: &Path,
-) -> Result<Vec<String>> {
-    build_docker_run_args_inner(
-        command,
-        config,
-        agent,
-        worktree_root,
-        pane_cwd,
-        extra_envs,
-        shim_host_dir,
-        network_deny,
-        Some(state_root),
-    )
-}
-
 fn push_bind_path(args: &mut Vec<String>, path: &Path, read_only: bool) {
     args.push("--mount".to_string());
     let mut mount = format!(
@@ -1539,7 +1513,7 @@ mod tests {
         config: &SandboxConfig,
         state_root: &Path,
     ) -> Vec<String> {
-        build_docker_run_args_with_state_dir(
+        build_docker_run_args_inner(
             agent,
             config,
             agent,
@@ -1548,7 +1522,7 @@ mod tests {
             &[],
             None,
             false,
-            state_root,
+            Some(state_root),
         )
         .unwrap()
     }
@@ -1671,7 +1645,7 @@ mod tests {
         .unwrap();
         std::fs::write(submodule_admin.join("config"), "[core]\n\tbare = false\n").unwrap();
         let config = sandbox_config(SandboxRuntime::Docker, |_| {});
-        let args = build_docker_run_args_with_state_dir(
+        let args = build_docker_run_args_inner(
             "true",
             &config,
             "claude",
@@ -1680,7 +1654,7 @@ mod tests {
             &[],
             None,
             false,
-            temp.path(),
+            Some(temp.path()),
         )
         .unwrap();
         let joined = args.join("\n");
@@ -1724,7 +1698,7 @@ mod tests {
     fn apple_container_marks_git_policy_paths_read_only() {
         let (temp, _main, worktree) = linked_worktree();
         let config = sandbox_config(SandboxRuntime::AppleContainer, |_| {});
-        let args = build_docker_run_args_with_state_dir(
+        let args = build_docker_run_args_inner(
             "true",
             &config,
             "claude",
@@ -1733,7 +1707,7 @@ mod tests {
             &[],
             None,
             false,
-            temp.path(),
+            Some(temp.path()),
         )
         .unwrap();
         let identity = crate::git::RepositoryIdentity::discover(&worktree).unwrap();
@@ -2366,7 +2340,7 @@ mod tests {
             guest_path: Some(identity.common_dir.to_string_lossy().into_owned()),
             writable: Some(true),
         }]);
-        let error = build_docker_run_args_with_state_dir(
+        let error = build_docker_run_args_inner(
             "claude",
             &config,
             "claude",
@@ -2375,7 +2349,7 @@ mod tests {
             &[],
             None,
             false,
-            temp.path(),
+            Some(temp.path()),
         )
         .expect_err("writable mount must not shadow Git policy mounts");
         assert!(
@@ -2790,7 +2764,7 @@ mod tests {
             agent_config_dir: Some(tmp.path().join("{agent}").to_string_lossy().to_string()),
             ..Default::default()
         };
-        let args = build_docker_run_args_with_state_dir(
+        let args = build_docker_run_args_inner(
             "pi",
             &config,
             "pi",
@@ -2799,7 +2773,7 @@ mod tests {
             &[],
             None,
             false,
-            tmp.path(),
+            Some(tmp.path()),
         )
         .unwrap();
 
