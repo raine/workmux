@@ -29,7 +29,6 @@ pub fn list_remotes_in(workdir: Option<&Path>) -> Result<Vec<String>> {
 }
 
 /// Check if a remote exists
-#[allow(dead_code)]
 pub fn remote_exists(remote: &str) -> Result<bool> {
     remote_exists_in(remote, None)
 }
@@ -67,13 +66,6 @@ pub fn fetch_prune() -> Result<()> {
     Ok(())
 }
 
-/// Fetch a specific refspec from a remote.
-/// Used for PR checkout to fetch refs/pull/N/head into a remote-tracking ref.
-#[allow(dead_code)]
-pub fn fetch_refspec(remote: &str, refspec: &str) -> Result<()> {
-    fetch_refspec_in(remote, refspec, None)
-}
-
 /// Fetch a specific refspec from a remote in a specific workdir.
 pub fn fetch_refspec_in(remote: &str, refspec: &str, workdir: Option<&Path>) -> Result<()> {
     let cmd = Cmd::new("git").args(&["fetch", remote, refspec]);
@@ -91,7 +83,6 @@ pub fn fetch_refspec_in(remote: &str, refspec: &str, workdir: Option<&Path>) -> 
 }
 
 /// Add a git remote if it doesn't exist
-#[allow(dead_code)]
 pub fn add_remote(name: &str, url: &str) -> Result<()> {
     add_remote_in(name, url, None)
 }
@@ -108,12 +99,6 @@ pub fn add_remote_in(name: &str, url: &str, workdir: Option<&Path>) -> Result<()
     Ok(())
 }
 
-/// Set the URL for an existing git remote
-#[allow(dead_code)]
-pub fn set_remote_url(name: &str, url: &str) -> Result<()> {
-    set_remote_url_in(name, url, None)
-}
-
 /// Set the URL for an existing git remote in a specific workdir
 pub fn set_remote_url_in(name: &str, url: &str, workdir: Option<&Path>) -> Result<()> {
     let cmd = Cmd::new("git").args(&["remote", "set-url", name, url]);
@@ -128,7 +113,6 @@ pub fn set_remote_url_in(name: &str, url: &str, workdir: Option<&Path>) -> Resul
 
 /// Get the remote URL for a given remote name
 /// Note: Returns the configured URL, not the resolved URL after insteadOf substitution
-#[allow(dead_code)]
 pub fn get_remote_url(remote: &str) -> Result<String> {
     get_remote_url_in(remote, None)
 }
@@ -147,11 +131,6 @@ pub fn get_remote_url_in(remote: &str, workdir: Option<&Path>) -> Result<String>
 
 /// Find an existing remote that matches the given repository identity.
 /// Returns the remote name if found, None otherwise.
-#[allow(dead_code)]
-fn find_remote_for_repo(target: &RepoIdentity) -> Result<Option<String>> {
-    find_remote_for_repo_in(target, None)
-}
-
 fn find_remote_for_repo_in(
     target: &RepoIdentity,
     workdir: Option<&Path>,

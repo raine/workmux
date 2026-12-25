@@ -668,7 +668,7 @@ fn create_impl(
         drop(_config_lock);
 
         // Fork conversation into the new worktree if requested.
-        // Must happen after git::create_worktree() (path is finalized) and before
+        // Must happen after git::create_worktree_in() (path is finalized) and before
         // setup_environment() (which launches the agent with resume args).
         if let Some(fork) = fork_source {
             let session_id = fork

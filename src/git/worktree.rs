@@ -21,12 +21,6 @@ impl WorktreeAttachment {
     }
 }
 
-/// Check if a worktree already exists for a branch
-#[allow(dead_code)]
-pub fn worktree_exists(branch_name: &str) -> Result<bool> {
-    worktree_exists_in(branch_name, None)
-}
-
 /// Check if a worktree already exists for a branch in a specific workdir
 pub fn worktree_exists_in(branch_name: &str, workdir: Option<&Path>) -> Result<bool> {
     match get_worktree_path_in(branch_name, workdir) {
@@ -40,25 +34,6 @@ pub fn worktree_exists_in(branch_name: &str, workdir: Option<&Path>) -> Result<b
             }
         }
     }
-}
-
-/// Create a new git worktree
-#[allow(dead_code)]
-pub fn create_worktree(
-    worktree_path: &Path,
-    branch_name: &str,
-    create_branch: bool,
-    base_branch: Option<&str>,
-    track_upstream: bool,
-) -> Result<()> {
-    create_worktree_in(
-        worktree_path,
-        branch_name,
-        create_branch,
-        base_branch,
-        track_upstream,
-        None,
-    )
 }
 
 /// Create a new git worktree from a specific workdir
@@ -405,12 +380,6 @@ fn resolve_workspace_bookmarks(
     }
 }
 
-/// Store per-worktree metadata in git config.
-#[allow(dead_code)]
-pub fn set_worktree_meta(handle: &str, key: &str, value: &str) -> Result<()> {
-    set_worktree_meta_in(handle, key, value, None)
-}
-
 /// Store per-worktree metadata in git config in a specific workdir.
 pub fn set_worktree_meta_in(
     handle: &str,
@@ -431,7 +400,6 @@ pub fn set_worktree_meta_in(
 
 /// Retrieve per-worktree metadata from git config.
 /// Returns None if the key doesn't exist.
-#[allow(dead_code)]
 pub fn get_worktree_meta(handle: &str, key: &str) -> Option<String> {
     get_worktree_meta_in(handle, key, None)
 }

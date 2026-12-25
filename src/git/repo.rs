@@ -139,12 +139,6 @@ fn repository_path_if_present(workdir: Option<&Path>, argument: &str) -> Result<
     Ok(None)
 }
 
-/// Check if the repository has any commits (HEAD is valid)
-#[allow(dead_code)]
-pub fn has_commits() -> Result<bool> {
-    has_commits_in(None)
-}
-
 /// Check if the repository at a specific path has any commits
 pub fn has_commits_in(workdir: Option<&Path>) -> Result<bool> {
     let cmd = Cmd::new("git").args(&["rev-parse", "--verify", "--quiet", "HEAD"]);
@@ -196,7 +190,6 @@ pub fn get_repo_root_for(dir: &Path) -> Result<PathBuf> {
 ///
 /// Git commands like `git worktree prune` and `git branch -D` work correctly
 /// when run from this directory, even for bare repo setups.
-#[allow(dead_code)]
 pub fn get_git_common_dir() -> Result<PathBuf> {
     get_git_common_dir_in(None)
 }

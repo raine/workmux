@@ -349,12 +349,6 @@ pub fn get_gone_branches() -> Result<HashSet<String>> {
     Ok(gone)
 }
 
-/// Unset the upstream tracking for a branch
-#[allow(dead_code)]
-pub fn unset_branch_upstream(branch_name: &str) -> Result<()> {
-    unset_branch_upstream_in(branch_name, None)
-}
-
 /// Unset the upstream tracking for a branch in a specific workdir
 pub fn unset_branch_upstream_in(branch_name: &str, workdir: Option<&Path>) -> Result<()> {
     if !branch_has_upstream_in(branch_name, workdir)? {
@@ -368,11 +362,6 @@ pub fn unset_branch_upstream_in(branch_name: &str, workdir: Option<&Path>) -> Re
     };
     cmd.run().context("Failed to unset branch upstream")?;
     Ok(())
-}
-
-#[allow(dead_code)]
-pub(super) fn branch_has_upstream(branch_name: &str) -> Result<bool> {
-    branch_has_upstream_in(branch_name, None)
 }
 
 pub(super) fn branch_has_upstream_in(branch_name: &str, workdir: Option<&Path>) -> Result<bool> {
