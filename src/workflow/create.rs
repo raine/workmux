@@ -818,12 +818,10 @@ fn create_impl(
     }
 
     let mut result = setup::setup_environment(
-        context.mux.as_ref(),
+        context,
         branch_name,
         &current_handle,
         &worktree_path,
-        &context.main_worktree_root,
-        &context.config,
         &options_with_prompt,
         agent,
         placement_window_id,

@@ -10,6 +10,7 @@ use crate::multiplexer::{
 use crate::{cmd, config, prompt::Prompt};
 use tracing::{debug, info};
 
+use super::context::WorkflowContext;
 use super::file_ops::{handle_file_operations, symlink_claude_local_md};
 use super::types::CreateResult;
 
@@ -110,18 +111,17 @@ pub fn provision_environment(
 }
 
 /// Sets up files, hooks, and a multiplexer target for a worktree.
-#[allow(clippy::too_many_arguments)]
 pub fn setup_environment(
-    mux: &dyn Multiplexer,
+    context: &WorkflowContext,
     branch_name: &str,
     handle: &str,
     worktree_path: &Path,
-    project_root: &Path,
-    config: &config::Config,
     options: &super::types::SetupOptions,
     agent: Option<&str>,
     after_window: Option<String>,
 ) -> Result<CreateResult> {
+    let mux = context.mux.as_ref();
+    let config = &context.config;
     debug!(
         branch = branch_name,
         handle = handle,
@@ -135,7 +135,7 @@ pub fn setup_environment(
         branch_name,
         handle,
         worktree_path,
-        project_root,
+        &context.main_worktree_root,
         config,
         options,
         cmd::ShellOutput::Inherit,

@@ -181,9 +181,9 @@ pub fn merge(
             target_branch,
             handle,
             &worktree_path,
-            context.main_branch.clone(),
-            false,
             FinishOptions {
+                target_window_name: context.main_branch.clone(),
+                had_staged_changes: false,
                 keep,
                 no_hooks,
                 notification,
@@ -351,9 +351,9 @@ pub fn merge(
         target_branch,
         handle,
         &worktree_path,
-        target_window_name,
-        had_staged_changes,
         FinishOptions {
+            target_window_name,
+            had_staged_changes,
             keep,
             no_hooks,
             notification,
@@ -364,6 +364,9 @@ pub fn merge(
 }
 
 struct FinishOptions {
+    /// Window to focus when the merged worktree's window closes.
+    target_window_name: String,
+    had_staged_changes: bool,
     keep: bool,
     no_hooks: bool,
     notification: bool,
@@ -372,18 +375,17 @@ struct FinishOptions {
 }
 
 /// Notify, then clean up the merged worktree unless it is kept.
-#[allow(clippy::too_many_arguments)]
 fn finish(
     context: &WorkflowContext,
     branch_to_merge: &str,
     target_branch: &str,
     handle: &str,
     worktree_path: &Path,
-    target_window_name: String,
-    had_staged_changes: bool,
     options: FinishOptions,
 ) -> Result<MergeResult> {
     let FinishOptions {
+        target_window_name,
+        had_staged_changes,
         keep,
         no_hooks,
         notification,

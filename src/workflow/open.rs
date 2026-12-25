@@ -446,12 +446,10 @@ pub fn open(
 
     // Setup the environment
     let result = setup::setup_environment(
-        context.mux.as_ref(),
+        context,
         &branch_name,
         &handle,
         &worktree_path,
-        &context.main_worktree_root,
-        &context.config,
         &options_with_workdir,
         agent,
         None,
