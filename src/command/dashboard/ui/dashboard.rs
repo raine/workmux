@@ -14,10 +14,13 @@ use crate::agent_display::strip_oc_title_prefix;
 use crate::config::{AgentColumn, ThemeMode};
 
 use super::super::app::{App, ChasmTip, DashboardTab};
+use super::super::footer::{
+    FooterHint, agent_footer_hints, footer_cmd, footer_line, footer_pipe, place_remote_tip,
+    worktree_footer_hints,
+};
 use super::super::keymap::Context;
 use super::super::layout::{
     FOOTER_HELP_WIDTH, chasm_tip_area, dashboard_content_areas, dashboard_outer_areas,
-    remote_tip_footer,
 };
 use super::format;
 use super::format::{format_git_status, format_pr_status, truncate};
@@ -807,33 +810,6 @@ fn render_footer_input<'a>(app: &'a App) -> Paragraph<'a> {
 
 // ── Shared footer helpers ───────────────────────────────────────
 
-fn footer_cmd(k: &str, l: &str, dimmed: Style, bold_text: Style) -> Vec<Span<'static>> {
-    vec![
-        Span::styled(k.to_string(), dimmed),
-        Span::styled(format!(" {l}"), bold_text),
-    ]
-}
-
-fn footer_toggle(
-    k: &str,
-    l: &str,
-    v: &str,
-    active: bool,
-    dimmed: Style,
-    bold_text: Style,
-    active_style: Style,
-) -> Vec<Span<'static>> {
-    vec![
-        Span::styled(k.to_string(), dimmed),
-        Span::styled(format!(" {l} "), bold_text),
-        Span::styled(format!("({v})"), if active { active_style } else { dimmed }),
-    ]
-}
-
-fn footer_pipe(pipe_style: Style) -> Span<'static> {
-    Span::styled(" \u{2502} ", pipe_style)
-}
-
 fn render_right_help(f: &mut Frame, area: Rect, dimmed: Style, bold_text: Style) {
     let right = Line::from(vec![
         Span::styled("?", dimmed),
@@ -863,22 +839,21 @@ fn remote_tip_line(p: &ThemePalette) -> Line<'static> {
 fn render_pinned_footer(
     f: &mut Frame,
     area: Rect,
-    items: &[Vec<Span<'static>>],
-    dimmed: Style,
-    bold_text: Style,
-    pipe_style: Style,
+    hints: &[FooterHint],
+    active_style: Style,
+    p: &ThemePalette,
 ) {
-    let mut s: Vec<Span<'static>> = vec![Span::raw("  ")];
-    for (i, item) in items.iter().enumerate() {
-        if i > 0 {
-            s.push(footer_pipe(pipe_style));
-        }
-        s.extend(item.iter().cloned());
-    }
+    let dimmed = Style::default().fg(p.dimmed);
+    let bold_text = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
+    let pipe_style = Style::default().fg(p.border);
 
+    let items = hints
+        .iter()
+        .map(|hint| hint.spans(dimmed, bold_text, active_style));
+    let line = Line::from(footer_line(items, pipe_style));
     let cols = Layout::horizontal([Constraint::Fill(1), Constraint::Length(FOOTER_HELP_WIDTH)])
         .split(area);
-    f.render_widget(Paragraph::new(Line::from(s)), cols[0]);
+    f.render_widget(Paragraph::new(line), cols[0]);
     render_right_help(f, area, dimmed, bold_text);
 }
 
@@ -888,79 +863,27 @@ fn render_pinned_footer(
 fn render_agent_footer(
     f: &mut Frame,
     area: Rect,
-    items: Vec<Vec<Span<'static>>>,
+    hints: Vec<FooterHint>,
     with_tip: bool,
     p: &ThemePalette,
 ) -> bool {
-    let dimmed = Style::default().fg(p.dimmed);
-    let bold_text = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
-    let pipe_style = Style::default().fg(p.border);
-
-    let widths: Vec<u16> = items
-        .iter()
-        .map(|item| item.iter().map(Span::width).sum::<usize>() as u16)
-        .collect();
-    let Some(layout) = with_tip.then(|| remote_tip_footer(area, &widths)).flatten() else {
-        render_pinned_footer(f, area, &items, dimmed, bold_text, pipe_style);
-        return false;
+    let (hints, tip) = if with_tip {
+        place_remote_tip(area, hints)
+    } else {
+        (hints, None)
     };
-    let kept: Vec<_> = items
-        .into_iter()
-        .zip(&layout.keep)
-        .filter_map(|(item, keep)| keep.then_some(item))
-        .collect();
-    render_pinned_footer(f, area, &kept, dimmed, bold_text, pipe_style);
-    f.render_widget(Paragraph::new(remote_tip_line(p)), layout.tip);
-    true
+    render_pinned_footer(f, area, &hints, Style::default().fg(p.info), p);
+    if let Some(tip) = tip {
+        f.render_widget(Paragraph::new(remote_tip_line(p)), tip);
+    }
+    tip.is_some()
 }
 
 /// Normal mode footer with right-pinned help. Returns whether the remote
 /// servers tip was drawn.
 fn render_footer_normal(f: &mut Frame, app: &App, area: Rect) -> bool {
-    let p = &app.palette;
-
-    let dimmed = Style::default().fg(p.dimmed);
-    let bold_text = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
-    let active_style = Style::default().fg(p.info);
-
-    let sort = app.sort_mode.label();
-    let scope = app.scope_mode.label();
-    let stale = if app.hide_stale { "hidden" } else { "shown" };
-    let scope_active = scope != "all";
-    let stale_active = stale == "hidden";
-
-    let mut items: Vec<Vec<Span<'static>>> = vec![
-        footer_cmd("i", "Input", dimmed, bold_text),
-        footer_cmd("d", "Diff", dimmed, bold_text),
-        footer_cmd("o", "PR", dimmed, bold_text),
-        footer_cmd("1-9", "Jump", dimmed, bold_text),
-        footer_toggle("s", "Sort", sort, true, dimmed, bold_text, active_style),
-        footer_toggle(
-            "F",
-            "Scope",
-            scope,
-            scope_active,
-            dimmed,
-            bold_text,
-            active_style,
-        ),
-        footer_toggle(
-            "f",
-            "Stale",
-            stale,
-            stale_active,
-            dimmed,
-            bold_text,
-            active_style,
-        ),
-    ];
-    if !app.filter_text.is_empty() {
-        items.push(footer_cmd("/", &app.filter_text, dimmed, bold_text));
-    }
-    items.push(footer_cmd("Tab", "Worktrees", dimmed, bold_text));
-    items.push(footer_cmd("q", "Quit", dimmed, bold_text));
-
-    render_agent_footer(f, area, items, app.show_remote_tip, p)
+    let hints = agent_footer_hints(app);
+    render_agent_footer(f, area, hints, app.show_remote_tip, &app.palette)
 }
 
 /// Worktree filter mode footer
@@ -971,41 +894,8 @@ fn render_worktree_footer_filter<'a>(app: &'a App) -> Paragraph<'a> {
 /// Worktree normal mode footer
 fn render_worktree_footer_normal(f: &mut Frame, app: &App, area: Rect) {
     let p = &app.palette;
-
-    let dimmed = Style::default().fg(p.dimmed);
-    let bold_text = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
-    let pipe_style = Style::default().fg(p.border);
-    let active_style = Style::default().fg(p.accent);
-
-    let sort = app.worktree_sort_mode.label();
-
-    let mut items: Vec<Vec<Span<'static>>> = vec![
-        footer_cmd("Enter", "Open", dimmed, bold_text),
-        footer_cmd("a", "Add", dimmed, bold_text),
-        footer_cmd("Space", "Select", dimmed, bold_text),
-        footer_cmd("r", "Remove", dimmed, bold_text),
-        footer_cmd("R", "Sweep", dimmed, bold_text),
-        footer_cmd("c", "Close", dimmed, bold_text),
-        footer_cmd("o", "PR", dimmed, bold_text),
-        footer_cmd("1-9", "Jump", dimmed, bold_text),
-        footer_toggle("s", "Sort", sort, true, dimmed, bold_text, active_style),
-        footer_cmd("p", "Project", dimmed, bold_text),
-    ];
-    if !app.marked.is_empty() {
-        items.insert(4, footer_cmd("Esc", "Clear", dimmed, bold_text));
-    }
-    if !app.worktree_filter_text.is_empty() {
-        items.push(footer_cmd(
-            "/",
-            &app.worktree_filter_text,
-            dimmed,
-            bold_text,
-        ));
-    }
-    items.push(footer_cmd("Tab", "Agents", dimmed, bold_text));
-    items.push(footer_cmd("q", "Quit", dimmed, bold_text));
-
-    render_pinned_footer(f, area, &items, dimmed, bold_text, pipe_style);
+    let hints = worktree_footer_hints(app);
+    render_pinned_footer(f, area, &hints, Style::default().fg(p.accent), p);
 }
 
 #[cfg(test)]
@@ -1015,6 +905,8 @@ mod tests {
     use ratatui::widgets::TableState;
 
     use super::*;
+    use crate::command::dashboard::actions::Action;
+    use crate::command::dashboard::footer::{agent_hints, footer_action_at, worktree_hints};
     use crate::config::ThemeConfig;
 
     fn palette() -> ThemePalette {
@@ -1088,23 +980,11 @@ mod tests {
     /// is set, and return its text and whether the tip was drawn.
     fn render_agents_footer(width: u16, tip: bool) -> (String, bool) {
         let p = palette();
-        let dimmed = Style::default().fg(p.dimmed);
-        let bold = Style::default().fg(p.text).add_modifier(Modifier::BOLD);
-        let items = vec![
-            footer_cmd("i", "Input", dimmed, bold),
-            footer_cmd("d", "Diff", dimmed, bold),
-            footer_cmd("o", "PR", dimmed, bold),
-            footer_cmd("1-9", "Jump", dimmed, bold),
-            footer_toggle("s", "Sort", "priority", true, dimmed, bold, dimmed),
-            footer_toggle("F", "Scope", "all", false, dimmed, bold, dimmed),
-            footer_toggle("f", "Stale", "shown", false, dimmed, bold, dimmed),
-            footer_cmd("Tab", "Worktrees", dimmed, bold),
-            footer_cmd("q", "Quit", dimmed, bold),
-        ];
+        let hints = agent_hints("priority", "all", false, "");
         let mut drawn = false;
         let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
         terminal
-            .draw(|f| drawn = render_agent_footer(f, f.area(), items, tip, &p))
+            .draw(|f| drawn = render_agent_footer(f, f.area(), hints, tip, &p))
             .unwrap();
         let buffer = terminal.backend().buffer();
         ((0..width).map(|x| buffer[(x, 0)].symbol()).collect(), drawn)
@@ -1215,6 +1095,72 @@ mod tests {
             line.contains("f Stale (shown) │ Tab Worktrees │ q Quit"),
             "{line:?}"
         );
+    }
+
+    /// Every hint drawn in the worktrees footer, paired with what a click on
+    /// each of its columns runs.
+    fn worktree_footer_clicks(marked: bool, filter: &str) -> Vec<(String, Option<Action>)> {
+        let hints = worktree_hints("natural", marked, filter);
+        let width = 200;
+        let p = palette();
+        let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
+        terminal
+            .draw(|f| render_pinned_footer(f, f.area(), &hints, Style::default(), &p))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let line: String = (0..width - FOOTER_HELP_WIDTH)
+            .map(|x| buffer[(x, 0)].symbol())
+            .collect();
+
+        let mut column = 2;
+        line.trim()
+            .split(" │ ")
+            .map(|text| {
+                let end = column + text.chars().count() as u16;
+                let mut actions: Vec<_> = (column..end)
+                    .map(|column| footer_action_at(2, column, &hints))
+                    .collect();
+                actions.dedup();
+                assert_eq!(actions.len(), 1, "{text}");
+                assert_eq!(footer_action_at(2, end, &hints), None, "after {text}");
+                column = end + 3;
+                (text.to_string(), actions.remove(0))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn worktree_footer_clicks_run_the_hint_under_them() {
+        for marked in [false, true] {
+            for filter in ["", "fix"] {
+                let mut expected = vec![
+                    ("Enter Open", Some(Action::JumpToSelectedWorktree)),
+                    ("a Add", Some(Action::AddWorktree)),
+                    ("Space Select", Some(Action::ToggleWorktreeMark)),
+                    ("r Remove", Some(Action::RemoveSelectedWorktree)),
+                    ("R Sweep", Some(Action::StartSweep)),
+                    ("c Close", Some(Action::CloseSelectedWorktreeWindow)),
+                    ("o PR", Some(Action::OpenPr)),
+                    ("1-9 Jump", None),
+                    ("s Sort (natural)", Some(Action::CycleWorktreeSortMode)),
+                    ("p Project", Some(Action::ShowProjectPicker)),
+                    ("Tab Agents", Some(Action::SwitchTab)),
+                    ("q Quit", Some(Action::Quit)),
+                ];
+                if !filter.is_empty() {
+                    expected.insert(10, ("/ fix", Some(Action::EnterFilterMode)));
+                }
+                if marked {
+                    expected.insert(4, ("Esc Clear", Some(Action::ClearWorktreeMarks)));
+                }
+                let clicks = worktree_footer_clicks(marked, filter);
+                let clicks: Vec<_> = clicks
+                    .iter()
+                    .map(|(text, action)| (text.as_str(), action.clone()))
+                    .collect();
+                assert_eq!(clicks, expected, "marked: {marked}, filter: {filter:?}");
+            }
+        }
     }
 
     fn widths() -> AgentColumnWidths {

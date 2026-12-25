@@ -8,7 +8,9 @@ use ratatui::{
     widgets::{Block, List, ListItem, Paragraph},
 };
 
+use super::super::actions::Action;
 use super::super::diff::DiffView;
+use super::super::footer::{diff_footer_hints, footer_line};
 use super::super::layout::diff_view_areas;
 use super::theme::ThemePalette;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -264,56 +266,37 @@ fn render_normal_diff(
 
     f.render_widget(paragraph, content_area);
 
-    // Footer with keybindings - show which diff type is active (toggle with d)
-    let (wip_style, review_style) = if diff.is_branch_diff {
-        (
-            Style::default().fg(palette.dimmed),
-            Style::default().fg(palette.success),
-        )
-    } else {
-        (
-            Style::default().fg(palette.success),
-            Style::default().fg(palette.dimmed),
-        )
-    };
+    let footer = Paragraph::new(Line::from(diff_footer_spans(diff, palette)));
+    f.render_widget(footer, footer_area);
+}
 
+/// The key hints of the diff footer in its current mode.
+fn diff_footer_spans(diff: &DiffView, palette: &ThemePalette) -> Vec<Span<'static>> {
     let dimmed = Style::default().fg(palette.dimmed);
     let bold_text = Style::default()
         .fg(palette.text)
         .add_modifier(Modifier::BOLD);
-    let pipe = || -> Span<'_> { Span::styled(" \u{2502} ", Style::default().fg(palette.border)) };
-
-    let mut footer_spans = vec![
-        Span::raw("  "),
-        Span::styled("Tab", dimmed),
-        Span::raw(" "),
-        Span::styled("WIP", wip_style),
-        Span::styled(" | ", dimmed),
-        Span::styled("review", review_style),
-    ];
-
-    // Show patch option only for WIP mode with changes
-    if !diff.is_branch_diff && (diff.lines_added > 0 || diff.lines_removed > 0) {
-        footer_spans.push(pipe());
-        footer_spans.push(Span::styled("a", dimmed));
-        footer_spans.push(Span::styled(" Patch", bold_text));
-    }
-
-    footer_spans.push(pipe());
-    footer_spans.push(Span::styled("j/k", dimmed));
-    footer_spans.push(Span::styled(" Scroll", bold_text));
-    footer_spans.push(pipe());
-    footer_spans.push(Span::styled("c", dimmed));
-    footer_spans.push(Span::styled(" Commit", bold_text));
-    footer_spans.push(pipe());
-    footer_spans.push(Span::styled("m", dimmed));
-    footer_spans.push(Span::styled(" Merge", bold_text));
-    footer_spans.push(pipe());
-    footer_spans.push(Span::styled("q", dimmed));
-    footer_spans.push(Span::styled(" Close", bold_text));
-
-    let footer = Paragraph::new(Line::from(footer_spans));
-    f.render_widget(footer, footer_area);
+    let items = diff_footer_hints(diff).into_iter().map(|hint| {
+        let mut spans = hint.spans(dimmed, bold_text, bold_text);
+        if hint.action == Some(Action::ToggleDiffType) {
+            // Highlight the shown diff type within the hint's label.
+            let shown = Style::default().fg(palette.success);
+            let (wip, review) = if diff.is_branch_diff {
+                (dimmed, shown)
+            } else {
+                (shown, dimmed)
+            };
+            spans.truncate(1);
+            spans.extend([
+                Span::raw(" "),
+                Span::styled("WIP", wip),
+                Span::styled(" | ", dimmed),
+                Span::styled("review", review),
+            ]);
+        }
+        spans
+    });
+    footer_line(items, Style::default().fg(palette.border))
 }
 
 /// Render patch mode (hunk-by-hunk staging like git add -p).
@@ -383,69 +366,25 @@ fn render_patch_mode(
 
     f.render_widget(paragraph, content_area);
 
-    let dimmed = Style::default().fg(palette.dimmed);
-    let bold_text = Style::default()
-        .fg(palette.text)
-        .add_modifier(Modifier::BOLD);
-    let pipe = || -> Span<'_> { Span::styled(" \u{2502} ", Style::default().fg(palette.border)) };
-
-    // Footer: show comment input if in comment mode, otherwise show keybindings
+    // Comment hints stay fixed on the left, with the input to their right.
+    let mut spans = diff_footer_spans(diff, palette);
     if let Some(ref input) = diff.comment_input {
-        // Comment input mode - hints on left stay fixed, input on right
-        let mut spans = vec![
-            Span::raw("  "),
-            Span::styled("Enter", dimmed),
-            Span::styled(" Send", bold_text),
-            pipe(),
-            Span::styled("Esc", dimmed),
-            Span::styled(" Cancel", bold_text),
-            Span::raw("  "),
-            Span::styled("\u{2502} ", Style::default().fg(palette.border)),
-        ];
-
+        let cursor = Span::styled("|", Style::default().fg(palette.text));
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(
+            "\u{2502} ",
+            Style::default().fg(palette.border),
+        ));
         if input.is_empty() {
-            // Show cursor then placeholder when empty
-            spans.push(Span::styled("|", Style::default().fg(palette.text)));
-            spans.push(Span::styled("Type your comment...", dimmed));
+            spans.push(cursor);
+            spans.push(Span::styled(
+                "Type your comment...",
+                Style::default().fg(palette.dimmed),
+            ));
         } else {
             spans.push(Span::raw(input));
-            spans.push(Span::styled("|", Style::default().fg(palette.text)));
+            spans.push(cursor);
         }
-
-        let footer = Paragraph::new(Line::from(spans));
-        f.render_widget(footer, footer_area);
-    } else {
-        // Normal patch mode keybindings
-        let mut footer_spans = vec![
-            Span::raw("  "),
-            Span::styled("y", dimmed),
-            Span::styled(" Stage", bold_text),
-            pipe(),
-            Span::styled("n", dimmed),
-            Span::styled(" Skip", bold_text),
-        ];
-
-        // Show undo option if there are staged hunks
-        if !diff.staged_hunks.is_empty() {
-            footer_spans.push(pipe());
-            footer_spans.push(Span::styled("u", dimmed));
-            footer_spans.push(Span::styled(" Undo", bold_text));
-        }
-
-        footer_spans.push(pipe());
-        footer_spans.push(Span::styled("s", dimmed));
-        footer_spans.push(Span::styled(" Split", bold_text));
-        footer_spans.push(pipe());
-        footer_spans.push(Span::styled("o", dimmed));
-        footer_spans.push(Span::styled(" Comment", bold_text));
-        footer_spans.push(pipe());
-        footer_spans.push(Span::styled("j/k", dimmed));
-        footer_spans.push(Span::styled(" Nav", bold_text));
-        footer_spans.push(pipe());
-        footer_spans.push(Span::styled("q", dimmed));
-        footer_spans.push(Span::styled(" Quit", bold_text));
-
-        let footer = Paragraph::new(Line::from(footer_spans));
-        f.render_widget(footer, footer_area);
     }
+    f.render_widget(Paragraph::new(Line::from(spans)), footer_area);
 }

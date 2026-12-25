@@ -13,6 +13,7 @@
 //! - `agent`: Pure helper functions for agent data extraction
 //! - `ansi`: ANSI escape sequence parsing and stripping
 //! - `diff`: Diff domain types and helper functions
+//! - `footer`: Footer key hints for rendering and mouse hit-testing
 //! - `keymap`: Key-to-action mapping per context with help text
 //! - `settings`: Tmux-persisted dashboard settings
 //! - `sort`: Sort mode enum and tmux persistence
@@ -29,6 +30,7 @@ mod ansi;
 mod app;
 pub(crate) mod diff;
 mod diff_ops;
+mod footer;
 mod keymap;
 mod layout;
 mod mouse;

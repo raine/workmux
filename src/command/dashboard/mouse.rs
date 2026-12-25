@@ -9,6 +9,10 @@ use super::app::{
     App, DashboardTab, MouseRowClick, MouseRowId, PaletteCommand, RowContextKind, RowContextMenu,
     ViewMode,
 };
+use super::footer::{
+    FooterHint, agent_footer_hints, diff_footer_hints, footer_action_at, hint_widths,
+    place_remote_tip, worktree_footer_hints,
+};
 use super::layout::{
     CHASM_HIDE_COLUMNS, CHASM_LINK_COLUMNS, FOOTER_HELP_WIDTH, REMOTE_TIP_GUIDE_COLUMNS,
     REMOTE_TIP_HIDE_COLUMNS, RemoteTipFooter, dashboard_content_areas, dashboard_outer_areas,
@@ -28,28 +32,6 @@ enum MouseTarget {
     DiffFile(usize),
     Action(Action),
     None,
-}
-
-#[derive(Debug, Clone)]
-struct FooterItem {
-    text: String,
-    action: Option<Action>,
-}
-
-impl FooterItem {
-    fn action(text: impl Into<String>, action: Action) -> Self {
-        Self {
-            text: text.into(),
-            action: Some(action),
-        }
-    }
-
-    fn label(text: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            action: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -509,11 +491,11 @@ fn dashboard_footer_target(app: &App, column: u16) -> MouseTarget {
     let footer = dashboard_outer_areas(app.terminal_area)[2];
     match app.active_tab {
         DashboardTab::Agents if remote_tip_may_show(app) => {
-            agent_footer_target_with_tip(footer, agent_footer_items(app), column)
+            agent_footer_target_with_tip(footer, agent_footer_hints(app), column)
         }
-        DashboardTab::Agents => footer_target_at(footer.x + 2, column, &agent_footer_items(app)),
+        DashboardTab::Agents => footer_target_at(footer.x + 2, column, &agent_footer_hints(app)),
         DashboardTab::Worktrees => {
-            footer_target_at(footer.x + 2, column, &worktree_footer_items(app))
+            footer_target_at(footer.x + 2, column, &worktree_footer_hints(app))
         }
     }
 }
@@ -535,24 +517,15 @@ pub(super) fn visible_remote_tip_footer(app: &App) -> Option<RemoteTipFooter> {
         return None;
     }
     let footer = dashboard_outer_areas(app.terminal_area)[2];
-    remote_tip_footer(footer, &item_widths(&agent_footer_items(app)))
+    remote_tip_footer(footer, &hint_widths(&agent_footer_hints(app)))
 }
 
 /// Hit-test an agents footer that shows the remote servers tip when it fits,
 /// in place of the hints it displaces.
-fn agent_footer_target_with_tip(footer: Rect, items: Vec<FooterItem>, column: u16) -> MouseTarget {
-    let Some(layout) = remote_tip_footer(footer, &item_widths(&items)) else {
-        return footer_target_at(footer.x + 2, column, &items);
-    };
-    if let Some(target) = remote_tip_target(layout.tip, column) {
-        return target;
-    }
-    let kept: Vec<FooterItem> = items
-        .into_iter()
-        .zip(&layout.keep)
-        .filter_map(|(item, keep)| keep.then_some(item))
-        .collect();
-    footer_target_at(footer.x + 2, column, &kept)
+fn agent_footer_target_with_tip(footer: Rect, hints: Vec<FooterHint>, column: u16) -> MouseTarget {
+    let (hints, tip) = place_remote_tip(footer, hints);
+    tip.and_then(|tip| remote_tip_target(tip, column))
+        .unwrap_or_else(|| footer_target_at(footer.x + 2, column, &hints))
 }
 
 fn remote_tip_target(tip: Rect, column: u16) -> Option<MouseTarget> {
@@ -574,10 +547,6 @@ fn tip_target(offset: u16, link: std::ops::Range<u16>, hide: std::ops::Range<u16
     } else {
         MouseTarget::None
     }
-}
-
-fn item_widths(items: &[FooterItem]) -> Vec<u16> {
-    items.iter().map(|item| item.text.width() as u16).collect()
 }
 
 fn filter_footer_target(start: u16, column: u16, filter_width: usize) -> MouseTarget {
@@ -603,70 +572,13 @@ fn input_footer_target(start: u16, column: u16, exit_key: &str) -> MouseTarget {
     }
 }
 
-fn agent_footer_items(app: &App) -> Vec<FooterItem> {
-    let stale = if app.hide_stale { "hidden" } else { "shown" };
-    let mut items = vec![
-        FooterItem::action("i Input", Action::EnterInputMode),
-        FooterItem::action("d Diff", Action::LoadWipDiff),
-        FooterItem::action("o PR", Action::OpenPr),
-        FooterItem::label("1-9 Jump"),
-        FooterItem::action(
-            format!("s Sort ({})", app.sort_mode.label()),
-            Action::CycleSortMode,
-        ),
-        FooterItem::action(
-            format!("F Scope ({})", app.scope_mode.label()),
-            Action::ToggleScopeFilter,
-        ),
-        FooterItem::action(format!("f Stale ({stale})"), Action::ToggleStaleFilter),
-    ];
-    if !app.filter_text.is_empty() {
-        items.push(FooterItem::action(
-            format!("/ {}", app.filter_text),
-            Action::EnterFilterMode,
-        ));
-    }
-    items.extend([
-        FooterItem::action("Tab Worktrees", Action::SwitchTab),
-        FooterItem::action("q Quit", Action::Quit),
-    ]);
-    items
-}
-
-fn worktree_footer_items(app: &App) -> Vec<FooterItem> {
-    let mut items = vec![
-        FooterItem::action("a Add", Action::AddWorktree),
-        FooterItem::action("r Remove", Action::RemoveSelectedWorktree),
-        FooterItem::action("R Sweep", Action::StartSweep),
-        FooterItem::action("c Close", Action::CloseSelectedWorktreeWindow),
-        FooterItem::action("o PR", Action::OpenPr),
-        FooterItem::label("1-9 Jump"),
-        FooterItem::action(
-            format!("s Sort ({})", app.worktree_sort_mode.label()),
-            Action::CycleWorktreeSortMode,
-        ),
-        FooterItem::action("p Project", Action::ShowProjectPicker),
-    ];
-    if !app.worktree_filter_text.is_empty() {
-        items.push(FooterItem::action(
-            format!("/ {}", app.worktree_filter_text),
-            Action::EnterFilterMode,
-        ));
-    }
-    items.extend([
-        FooterItem::action("Tab Agents", Action::SwitchTab),
-        FooterItem::action("q Quit", Action::Quit),
-    ]);
-    items
-}
-
 fn diff_target_at(area: Rect, diff: &super::diff::DiffView, column: u16, row: u16) -> MouseTarget {
     if !contains(area, column, row) {
         return MouseTarget::None;
     }
     let (_, footer, file_list) = diff_view_areas(area, !diff.file_list.is_empty());
     if row == footer.y {
-        return footer_target_at(area.x + 2, column, &diff_footer_items(diff));
+        return footer_target_at(area.x + 2, column, &diff_footer_hints(diff));
     }
     let Some(file_list) = file_list else {
         return MouseTarget::Diff;
@@ -684,63 +596,8 @@ fn diff_target_at(area: Rect, diff: &super::diff::DiffView, column: u16, row: u1
     MouseTarget::Diff
 }
 
-fn diff_footer_items(diff: &super::diff::DiffView) -> Vec<FooterItem> {
-    if diff.patch_mode {
-        if diff.comment_input.is_some() {
-            return vec![
-                FooterItem::action("Enter Send", Action::SendComment),
-                FooterItem::action("Esc Cancel", Action::CancelComment),
-            ];
-        }
-        let mut items = vec![
-            FooterItem::action("y Stage", Action::StageAndNext),
-            FooterItem::action("n Skip", Action::SkipHunk),
-        ];
-        if !diff.staged_hunks.is_empty() {
-            items.push(FooterItem::action("u Undo", Action::UndoStagedHunk));
-        }
-        items.extend([
-            FooterItem::action("s Split", Action::SplitHunk),
-            FooterItem::action("o Comment", Action::StartComment),
-            FooterItem::label("j/k Nav"),
-            FooterItem::action("q Quit", Action::ExitPatchMode),
-        ]);
-        return items;
-    }
-
-    let mut items = vec![FooterItem::action(
-        "Tab WIP | review",
-        Action::ToggleDiffType,
-    )];
-    if !diff.is_branch_diff && (diff.lines_added > 0 || diff.lines_removed > 0) {
-        items.push(FooterItem::action("a Patch", Action::EnterPatchMode));
-    }
-    items.extend([
-        FooterItem::label("j/k Scroll"),
-        FooterItem::action("c Commit", Action::SendCommitDiff),
-        FooterItem::action("m Merge", Action::TriggerMergeDiff),
-        FooterItem::action("q Close", Action::CloseDiff),
-    ]);
-    items
-}
-
-fn footer_target_at(start: u16, column: u16, items: &[FooterItem]) -> MouseTarget {
-    let mut x = start;
-    for (index, item) in items.iter().enumerate() {
-        if index > 0 {
-            x = x.saturating_add(3);
-        }
-        let end = x.saturating_add(item.text.width() as u16);
-        if (x..end).contains(&column) {
-            return item
-                .action
-                .clone()
-                .map(MouseTarget::Action)
-                .unwrap_or(MouseTarget::None);
-        }
-        x = end;
-    }
-    MouseTarget::None
+fn footer_target_at(start: u16, column: u16, hints: &[FooterHint]) -> MouseTarget {
+    footer_action_at(start, column, hints).map_or(MouseTarget::None, MouseTarget::Action)
 }
 
 fn contains(area: Rect, column: u16, row: u16) -> bool {
@@ -751,6 +608,7 @@ fn contains(area: Rect, column: u16, row: u16) -> bool {
 mod tests {
     use super::*;
     use crate::command::dashboard::diff::{DiffView, FileEntry};
+    use crate::command::dashboard::footer::agent_hints;
     use std::path::PathBuf;
 
     fn diff_view() -> DiffView {
@@ -919,9 +777,9 @@ mod tests {
     #[test]
     fn footer_targets_actions_and_ignores_labels() {
         let items = vec![
-            FooterItem::action("a Add", Action::AddWorktree),
-            FooterItem::label("1-9 Jump"),
-            FooterItem::action("q Quit", Action::Quit),
+            FooterHint::action("a", "Add", Action::AddWorktree),
+            FooterHint::label("1-9", "Jump"),
+            FooterHint::action("q", "Quit", Action::Quit),
         ];
 
         assert_eq!(
@@ -937,23 +795,12 @@ mod tests {
 
     use crate::command::dashboard::layout::REMOTE_TIP_WIDTH;
 
-    /// The agents footer hints as the dashboard lists them with no filter.
-    fn agent_items() -> Vec<FooterItem> {
-        vec![
-            FooterItem::action("i Input", Action::EnterInputMode),
-            FooterItem::action("d Diff", Action::LoadWipDiff),
-            FooterItem::action("o PR", Action::OpenPr),
-            FooterItem::label("1-9 Jump"),
-            FooterItem::action("s Sort (priority)", Action::CycleSortMode),
-            FooterItem::action("F Scope (all)", Action::ToggleScopeFilter),
-            FooterItem::action("f Stale (shown)", Action::ToggleStaleFilter),
-            FooterItem::action("Tab Worktrees", Action::SwitchTab),
-            FooterItem::action("q Quit", Action::Quit),
-        ]
+    fn default_agent_hints() -> Vec<FooterHint> {
+        agent_hints("priority", "all", false, "")
     }
 
     fn tip_target(width: u16, column: u16) -> MouseTarget {
-        agent_footer_target_with_tip(Rect::new(0, 23, width, 1), agent_items(), column)
+        agent_footer_target_with_tip(Rect::new(0, 23, width, 1), default_agent_hints(), column)
     }
 
     #[test]
@@ -997,7 +844,7 @@ mod tests {
     fn very_narrow_footers_keep_their_hints_without_the_tip() {
         let footer = Rect::new(0, 23, 50, 1);
         assert_eq!(
-            remote_tip_footer(footer, &item_widths(&agent_items())),
+            remote_tip_footer(footer, &hint_widths(&default_agent_hints())),
             None
         );
         assert_eq!(
@@ -1064,7 +911,7 @@ mod tests {
     #[test]
     fn diff_footer_routes_visible_controls() {
         let diff = diff_view();
-        let items = diff_footer_items(&diff);
+        let items = diff_footer_hints(&diff);
 
         assert_eq!(
             footer_target_at(2, 3, &items),
