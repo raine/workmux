@@ -2,7 +2,9 @@ use std::path::PathBuf;
 
 use crate::cli::{CliMuxMode, GitBranchParser, WorktreeHandleParser};
 use crate::config::MuxMode;
+use crate::prompt::Prompt;
 use crate::workflow::pr::{Forge, PrReference};
+use crate::workflow::prompt_loader::{PromptLoadArgs, load_prompt};
 
 // The structs without a doc comment here get their help from the subcommand
 // in cli.rs; clap would show a doc comment on the struct instead.
@@ -180,6 +182,15 @@ pub struct PromptArgs {
 impl PromptArgs {
     pub fn has_any(&self) -> bool {
         self.prompt.is_some() || self.prompt_file.is_some() || self.prompt_editor
+    }
+
+    /// Load the prompt these options name, opening the editor if asked to.
+    pub fn load(&self) -> anyhow::Result<Option<Prompt>> {
+        load_prompt(&PromptLoadArgs {
+            prompt_editor: self.prompt_editor,
+            prompt_inline: self.prompt.as_deref(),
+            prompt_file: self.prompt_file.as_ref(),
+        })
     }
 }
 

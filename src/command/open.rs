@@ -2,7 +2,6 @@ use crate::command::args::PromptArgs;
 use crate::config::MuxMode;
 use crate::multiplexer::{create_backend, detect_backend};
 use crate::remote::cache::WorkspaceRecord;
-use crate::workflow::prompt_loader::{PromptLoadArgs, load_prompt};
 use crate::workflow::{SetupOptions, WorkflowContext};
 use crate::{config, workflow};
 use anyhow::{Context, Result, bail};
@@ -125,11 +124,7 @@ pub fn run(
     }
 
     // Load prompt if any prompt argument is provided
-    let prompt = load_prompt(&PromptLoadArgs {
-        prompt_editor: prompt_args.prompt_editor,
-        prompt_inline: prompt_args.prompt.as_deref(),
-        prompt_file: prompt_args.prompt_file.as_ref(),
-    })?;
+    let prompt = prompt_args.load()?;
 
     let prompt_file_only =
         prompt_args.prompt_file_only || context.config.prompt_file_only.unwrap_or(false);

@@ -59,9 +59,6 @@ fn validate_agent_executable(config: &config::Config) -> Result<()> {
 }
 
 /// Generate a branch name from prompt text using LLM with spinner feedback.
-///
-/// This helper consolidates the duplicate branch name generation logic that was
-/// previously duplicated in both `run()` and `create_worktrees_from_specs()`.
 fn generate_branch_name_with_spinner(
     prompt_text: Option<&str>,
     config: &config::Config,
@@ -152,12 +149,12 @@ fn stdin_has_data(_stdin: &std::io::Stdin) -> Result<bool> {
     Ok(true)
 }
 
-/// Check preconditions for the add command (git repo and multiplexer session).
-/// Returns Ok(()) if all preconditions are met, or an error listing all failures.
 fn is_jj_repo() -> Result<bool> {
     crate::jj::detect(&git::get_main_worktree_root()?, &git::get_git_common_dir()?)
 }
 
+/// Check preconditions for the add command (git repo and multiplexer session).
+/// Returns Ok(()) if all preconditions are met, or an error listing all failures.
 fn check_preconditions(headless: bool) -> Result<()> {
     let is_git = git::is_git_repo()?;
     let mux = create_backend(detect_backend());
@@ -711,11 +708,7 @@ pub fn run(args: AddArgs, remote: Option<RemoteSpec>) -> Result<()> {
     let prompt_template = if let Some(p) = preloaded_prompt {
         Some(p)
     } else {
-        load_prompt(&PromptLoadArgs {
-            prompt_editor: prompt_args.prompt_editor,
-            prompt_inline: prompt_args.prompt.as_deref(),
-            prompt_file: prompt_args.prompt_file.as_ref(),
-        })?
+        prompt_args.load()?
     };
 
     // Parse prompt document to extract frontmatter (if applicable)
@@ -1418,7 +1411,6 @@ impl<'a> CreationPlan<'a> {
 /// are explicitly rejected with a clear error rather than silently ignored.
 fn run_add_via_rpc(args: &AddArgs) -> Result<()> {
     use crate::sandbox::rpc::{RpcClient, RpcRequest, RpcResponse};
-    use crate::workflow::prompt_loader::{PromptLoadArgs, load_prompt};
 
     // --- Validate: reject unsupported flags explicitly ---
     if args.dry_run {
@@ -1479,11 +1471,7 @@ fn run_add_via_rpc(args: &AddArgs) -> Result<()> {
     }
 
     // --- Resolve prompt via existing loader (handles -p, -P, -e) ---
-    let prompt_content = load_prompt(&PromptLoadArgs {
-        prompt_editor: args.prompt.prompt_editor,
-        prompt_inline: args.prompt.prompt.as_deref(),
-        prompt_file: args.prompt.prompt_file.as_ref(),
-    })?;
+    let prompt_content = args.prompt.load()?;
     let prompt_text = match prompt_content {
         Some(Prompt::Inline(text)) => Some(text),
         Some(Prompt::FromFile(path)) => Some(
