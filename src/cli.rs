@@ -1,7 +1,7 @@
-use crate::command::args::{MultiArgs, PlacementArgs, PromptArgs, RescueArgs, SetupFlags};
+use crate::command::args::{AddArgs, MergeArgs, PromptArgs};
 use crate::config::{MuxMode, SidebarHeight, SidebarPosition, SidebarWidth};
 use crate::multiplexer::AgentStatus;
-use crate::workflow::pr::{Forge, PrReference};
+use crate::workflow::pr::Forge;
 use crate::{claude, command, config, git, nerdfont};
 use anyhow::{Context, Result};
 use clap::error::{ContextKind, ContextValue, ErrorKind};
@@ -69,10 +69,10 @@ impl_passthrough_typed_value_parser!(WorktreeBranchParser);
 
 /// Parser for worktree handles (directory names), used for open/path/remove commands.
 #[derive(Clone, Debug)]
-struct WorktreeHandleParser;
+pub(crate) struct WorktreeHandleParser;
 
 impl WorktreeHandleParser {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self
     }
 
@@ -163,10 +163,10 @@ impl AgentTargetParser {
 impl_passthrough_typed_value_parser!(AgentTargetParser);
 
 #[derive(Clone, Debug)]
-struct GitBranchParser;
+pub(crate) struct GitBranchParser;
 
 impl GitBranchParser {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self
     }
 
@@ -244,7 +244,7 @@ struct Cli {
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug)]
-enum CliMuxMode {
+pub(crate) enum CliMuxMode {
     Window,
     Session,
 }
@@ -316,96 +316,7 @@ enum Commands {
     },
 
     /// Create a new worktree and tmux window
-    Add {
-        /// Name of the branch (creates if it doesn't exist) or remote ref (e.g., origin/feature).
-        /// When used with --pr, this becomes the custom local branch name.
-        #[arg(required_unless_present_any = ["pr", "auto_name"], value_parser = GitBranchParser::new())]
-        branch_name: Option<String>,
-
-        /// Pull/merge request number or full GitHub/GitLab URL to checkout
-        #[arg(long, conflicts_with_all = ["base", "auto_name"], value_name = "NUMBER|URL")]
-        pr: Option<PrReference>,
-
-        /// Forge for numeric --pr references (auto-detects gitlab.com; otherwise GitHub)
-        #[arg(long, value_enum, requires = "pr")]
-        forge: Option<Forge>,
-
-        /// Generate branch name from prompt using LLM
-        #[arg(short = 'A', long = "auto-name", conflicts_with = "pr")]
-        auto_name: bool,
-
-        /// Base branch/commit/tag to branch from (overrides config base_branch; config may use "auto"; defaults to current branch)
-        #[arg(long)]
-        base: Option<String>,
-
-        /// Explicit name for the worktree directory and tmux window (overrides worktree_naming strategy and worktree_prefix)
-        #[arg(long)]
-        name: Option<String>,
-
-        /// Explicit name for the workmux-managed tmux target
-        #[arg(long = "target-name")]
-        target_name: Option<String>,
-
-        /// Parent tmux session for window-mode targets
-        #[arg(long = "parent-session")]
-        parent_session: Option<String>,
-
-        #[command(flatten)]
-        prompt: PromptArgs,
-
-        #[command(flatten)]
-        setup: SetupFlags,
-
-        #[command(flatten)]
-        rescue: RescueArgs,
-
-        #[command(flatten)]
-        multi: MultiArgs,
-
-        #[command(flatten)]
-        placement: PlacementArgs,
-
-        /// Use a named pane layout from config instead of default panes
-        #[arg(short = 'l', long, conflicts_with = "agent")]
-        layout: Option<String>,
-
-        /// Resume the agent's most recent conversation at the destination worktree path
-        #[arg(short = 'c', long = "continue", conflicts_with = "fork")]
-        continue_session: bool,
-
-        /// Fork the last conversation from the current worktree into the new one.
-        /// Specify a session ID to fork a specific conversation, or omit for most recent.
-        #[arg(long, num_args = 0..=1, default_missing_value = "", require_equals = true)]
-        fork: Option<String>,
-
-        /// Block until the created tmux window is closed
-        #[arg(short = 'W', long)]
-        wait: bool,
-
-        /// Override the multiplexer mode for this command only
-        #[arg(long, value_enum)]
-        mode: Option<CliMuxMode>,
-
-        /// Create the window in its own tmux session (useful for session-per-project workflows)
-        #[arg(short = 's', long, conflicts_with = "mode")]
-        session: bool,
-
-        /// Show what would be created without making persistent changes
-        #[arg(long)]
-        dry_run: bool,
-
-        /// Create and provision the worktree without a multiplexer target
-        #[arg(long)]
-        headless: bool,
-
-        /// Emit a machine-readable headless provisioning receipt
-        #[arg(long, requires = "headless")]
-        json: bool,
-
-        /// Use an alternate config file for this invocation (still merges with global config)
-        #[arg(long, value_hint = clap::ValueHint::FilePath)]
-        config: Option<PathBuf>,
-    },
+    Add(Box<AddArgs>),
 
     /// Open a tmux window for an existing worktree
     Open {
@@ -475,47 +386,7 @@ enum Commands {
     },
 
     /// Merge a branch, then clean up the worktree and tmux window
-    Merge {
-        /// Worktree name or branch (defaults to current directory)
-        #[arg(value_parser = WorktreeHandleParser::new())]
-        name: Option<String>,
-
-        /// The target branch to merge into (defaults to main_branch from config)
-        #[arg(long, value_parser = GitBranchParser::new())]
-        into: Option<String>,
-
-        /// Ignore uncommitted and staged changes
-        #[arg(long)]
-        ignore_uncommitted: bool,
-
-        /// Rebase the branch onto the main branch before merging (fast-forward)
-        #[arg(long, group = "merge_strategy")]
-        rebase: bool,
-
-        /// Squash all commits from the branch into a single commit on the main branch
-        #[arg(long, group = "merge_strategy")]
-        squash: bool,
-
-        /// Keep the worktree, window, and branch after merging (skip cleanup)
-        #[arg(short = 'k', long)]
-        keep: bool,
-
-        /// Clean up the worktree, window, and branch after merging
-        #[arg(long, conflicts_with = "keep")]
-        cleanup: bool,
-
-        /// Skip running pre-merge hooks
-        #[arg(short = 'n', long)]
-        no_verify: bool,
-
-        /// Skip running all hooks (pre-merge and pre-remove)
-        #[arg(long)]
-        no_hooks: bool,
-
-        /// Show a system notification on successful merge
-        #[arg(long)]
-        notification: bool,
-    },
+    Merge(MergeArgs),
 
     /// Rebase a worktree branch onto its base branch
     Rebase {
@@ -1057,7 +928,7 @@ fn parse_skill_name(name: &str) -> std::result::Result<String, String> {
 }
 
 fn is_headless_add(cmd: &Commands) -> bool {
-    matches!(cmd, Commands::Add { headless: true, .. })
+    matches!(cmd, Commands::Add(args) if args.headless)
 }
 
 /// Check if the command should show the nerdfont setup prompt.
@@ -1066,10 +937,7 @@ fn should_prompt_nerdfont(cmd: &Commands) -> bool {
     !is_headless_add(cmd)
         && matches!(
             cmd,
-            Commands::Add { .. }
-                | Commands::Init
-                | Commands::Dashboard { .. }
-                | Commands::List { .. }
+            Commands::Add(_) | Commands::Init | Commands::Dashboard { .. } | Commands::List { .. }
         )
 }
 
@@ -1080,26 +948,24 @@ fn should_prompt_status_setup(cmd: &Commands) -> bool {
     !is_headless_add(cmd)
         && matches!(
             cmd,
-            Commands::Add { .. } | Commands::Init | Commands::List { .. }
+            Commands::Add(_) | Commands::Init | Commands::List { .. }
         )
 }
 
 /// Check if the command should trigger a background update check.
 fn should_check_update(cmd: &Commands) -> bool {
-    !is_headless_add(cmd) && matches!(cmd, Commands::Add { .. })
+    !is_headless_add(cmd) && matches!(cmd, Commands::Add(_))
 }
 
 /// Check if the command may end with the one-time remote servers notice.
 /// JSON output and headless runs (`add --json` requires `--headless`) are
 /// read by scripts and agents, so they never do.
 fn should_announce_remotes(cmd: &Commands) -> bool {
-    matches!(
-        cmd,
-        Commands::Add {
-            headless: false,
-            ..
-        } | Commands::List { json: false, .. }
-    )
+    match cmd {
+        Commands::Add(args) => !args.headless,
+        Commands::List { json, .. } => !json,
+        _ => false,
+    }
 }
 
 // --- Public Entry Point ---
@@ -1144,7 +1010,7 @@ pub fn run() -> Result<()> {
     // Extract config override early so the side-effect loads (nerdfont, update
     // check) respect the user's explicit --config choice.
     let config_override = match &cli.command {
-        Commands::Add { config, .. } => config.as_deref(),
+        Commands::Add(args) => args.config.as_deref(),
         Commands::Open { config, .. } => config.as_deref(),
         _ => None,
     };
@@ -1253,59 +1119,9 @@ pub fn run() -> Result<()> {
                 source_id,
             )
         }
-        Commands::Add {
-            branch_name,
-            pr,
-            forge,
-            auto_name,
-            base,
-            name,
-            target_name,
-            parent_session,
-            prompt,
-            setup,
-            rescue,
-            multi,
-            placement,
-            layout,
-            continue_session,
-            fork,
-            wait,
-            mode,
-            session,
-            dry_run,
-            headless,
-            json,
-            config,
-        } => {
-            let remote = command::add::check_placement(&cfg, &placement)?;
-            let mode_override = mode
-                .map(MuxMode::from)
-                .or(session.then_some(MuxMode::Session));
-            command::add::run(
-                branch_name.as_deref(),
-                pr,
-                forge,
-                auto_name,
-                base.as_deref(),
-                name,
-                target_name,
-                parent_session,
-                prompt,
-                setup,
-                rescue,
-                multi,
-                layout,
-                continue_session,
-                fork,
-                wait,
-                dry_run,
-                mode_override,
-                headless,
-                json,
-                config.as_deref(),
-                remote,
-            )
+        Commands::Add(args) => {
+            let remote = command::add::check_placement(&cfg, &args.placement)?;
+            command::add::run(*args, remote)
         }
         Commands::Open {
             background,
@@ -1343,29 +1159,7 @@ pub fn run() -> Result<()> {
         }
         Commands::Close { name } => command::close::run(name.as_deref()),
         Commands::Resurrect { dry_run } => command::resurrect::run(dry_run),
-        Commands::Merge {
-            name,
-            into,
-            ignore_uncommitted,
-            rebase,
-            squash,
-            keep,
-            cleanup,
-            no_verify,
-            no_hooks,
-            notification,
-        } => command::merge::run(
-            name.as_deref(),
-            into.as_deref(),
-            ignore_uncommitted,
-            rebase,
-            squash,
-            keep,
-            cleanup,
-            no_verify,
-            no_hooks,
-            notification,
-        ),
+        Commands::Merge(args) => command::merge::run(args),
         Commands::Rebase { name } => command::rebase::run(name.as_deref()),
         Commands::Remove {
             names,
@@ -1708,16 +1502,11 @@ mod tests {
                 "-b",
             ])
             .unwrap();
-            let Commands::Add {
-                continue_session,
-                prompt,
-                ..
-            } = cli.command
-            else {
+            let Commands::Add(args) = cli.command else {
                 panic!("expected add command");
             };
-            assert!(continue_session);
-            assert_eq!(prompt.prompt_file, Some(PathBuf::from("followup.md")));
+            assert!(args.continue_session);
+            assert_eq!(args.prompt.prompt_file, Some(PathBuf::from("followup.md")));
         }
     }
 
@@ -1725,15 +1514,14 @@ mod tests {
     fn add_placement_flags_parse() {
         let parse = |args: &[&str]| {
             let cli = Cli::try_parse_from(args).unwrap();
-            let Commands::Add {
-                branch_name,
-                placement,
-                ..
-            } = cli.command
-            else {
+            let Commands::Add(args) = cli.command else {
                 panic!("expected add command");
             };
-            (branch_name, placement.remote, placement.local)
+            (
+                args.branch_name,
+                args.placement.remote,
+                args.placement.local,
+            )
         };
         assert_eq!(
             parse(&["wm", "add", "feat", "--remote"]),
@@ -1793,11 +1581,9 @@ mod tests {
             let cli = Cli::try_parse_from(args).unwrap();
 
             match cli.command {
-                Commands::Add {
-                    branch_name, pr, ..
-                } => {
-                    assert_eq!(branch_name.as_deref(), expected_branch);
-                    assert_eq!(pr.unwrap().number(), 190);
+                Commands::Add(args) => {
+                    assert_eq!(args.branch_name.as_deref(), expected_branch);
+                    assert_eq!(args.pr.unwrap().number(), 190);
                 }
                 _ => panic!("expected add command"),
             }
@@ -1810,10 +1596,7 @@ mod tests {
         let cli = Cli::try_parse_from(["wm", "add", "--pr", "123", "--forge", "gitlab"]).unwrap();
         assert!(matches!(
             cli.command,
-            Commands::Add {
-                forge: Some(Forge::Gitlab),
-                ..
-            }
+            Commands::Add(args) if args.forge == Some(Forge::Gitlab)
         ));
     }
 

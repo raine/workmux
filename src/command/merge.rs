@@ -1,58 +1,50 @@
+use super::args::MergeArgs;
 use crate::config::MergeStrategy;
 use crate::multiplexer::{create_backend, detect_backend};
 use crate::workflow::WorkflowContext;
 use crate::{config, workflow};
 use anyhow::{Context, Result, bail};
 
-#[allow(clippy::too_many_arguments)]
-pub fn run(
-    name: Option<&str>,
-    into_branch: Option<&str>,
-    ignore_uncommitted: bool,
-    mut rebase: bool,
-    mut squash: bool,
-    keep: bool,
-    cleanup: bool,
-    no_verify: bool,
-    no_hooks: bool,
-    notification: bool,
-) -> Result<()> {
+pub fn run(args: MergeArgs) -> Result<()> {
     if crate::remote::node::operation::in_session() {
         return crate::remote::node::operation::submit(
-            &name.map(str::to_owned).into_iter().collect::<Vec<_>>(),
+            args.name.as_slice(),
             crate::remote::node::operation::Operation::Merge {
-                into: into_branch.map(str::to_owned),
-                rebase,
-                squash,
-                ignore_uncommitted,
-                keep,
-                cleanup,
-                no_verify,
-                no_hooks,
-                notification,
+                into: args.into,
+                rebase: args.rebase,
+                squash: args.squash,
+                ignore_uncommitted: args.ignore_uncommitted,
+                keep: args.keep,
+                cleanup: args.cleanup,
+                no_verify: args.no_verify,
+                no_hooks: args.no_hooks,
+                notification: args.notification,
             },
         );
     }
-    if keep && cleanup {
+    if args.keep && args.cleanup {
         bail!("--keep and --cleanup cannot be used together");
     }
 
     // Inside a sandbox guest, route through RPC to the host supervisor
     if crate::sandbox::guest::is_sandbox_guest() {
-        let name_to_merge = super::resolve_name(name)?;
-        return run_via_rpc(
-            &name_to_merge,
-            into_branch,
-            rebase,
-            squash,
-            ignore_uncommitted,
-            keep,
-            cleanup,
-            no_verify,
-            no_hooks,
-            notification,
-        );
+        let name = super::resolve_name(args.name.as_deref())?;
+        return run_via_rpc(name, args);
     }
+
+    let MergeArgs {
+        name,
+        into,
+        ignore_uncommitted,
+        mut rebase,
+        mut squash,
+        keep,
+        cleanup,
+        no_verify,
+        no_hooks,
+        notification,
+    } = args;
+    let into_branch = into.as_deref();
 
     let config = config::Config::load(None)?;
     let effective_keep = if cleanup {
@@ -75,7 +67,7 @@ pub fn run(
 
     // Resolve name from argument or current directory
     // Note: Must be done BEFORE creating WorkflowContext (which may change CWD)
-    let name_to_merge = super::resolve_name(name)?;
+    let name_to_merge = super::resolve_name(name.as_deref())?;
 
     let mux = create_backend(detect_backend());
     let remote = crate::remote::cache::find_here(&name_to_merge);
@@ -165,34 +157,22 @@ pub fn run(
 }
 
 /// Run merge via RPC when inside a sandbox guest.
-#[allow(clippy::too_many_arguments)]
-fn run_via_rpc(
-    name: &str,
-    into: Option<&str>,
-    rebase: bool,
-    squash: bool,
-    ignore_uncommitted: bool,
-    keep: bool,
-    cleanup: bool,
-    no_verify: bool,
-    no_hooks: bool,
-    notification: bool,
-) -> Result<()> {
+fn run_via_rpc(name: String, args: MergeArgs) -> Result<()> {
     use crate::sandbox::rpc::{RpcClient, RpcRequest, RpcResponse};
     use std::io::Write;
 
     let mut client = RpcClient::from_env()?;
     client.send(&RpcRequest::Merge {
-        name: name.to_string(),
-        into: into.map(|s| s.to_string()),
-        rebase,
-        squash,
-        ignore_uncommitted,
-        keep,
-        cleanup,
-        no_verify,
-        no_hooks,
-        notification,
+        name,
+        into: args.into,
+        rebase: args.rebase,
+        squash: args.squash,
+        ignore_uncommitted: args.ignore_uncommitted,
+        keep: args.keep,
+        cleanup: args.cleanup,
+        no_verify: args.no_verify,
+        no_hooks: args.no_hooks,
+        notification: args.notification,
     })?;
 
     // Read streaming responses until we get a terminal Ok or Error

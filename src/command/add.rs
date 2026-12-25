@@ -9,9 +9,7 @@ use crate::template::{
     render_prompt_body, validate_template_variables,
 };
 use crate::workflow::SetupOptions;
-use crate::workflow::pr::{
-    CheckoutRef, Forge, PrReference, detect_remote_branch, detect_remote_branch_dry_run,
-};
+use crate::workflow::pr::{CheckoutRef, detect_remote_branch, detect_remote_branch_dry_run};
 use crate::workflow::prompt_loader::{PromptLoadArgs, load_prompt, parse_prompt_with_frontmatter};
 use crate::{config, git, workflow};
 use anyhow::{Context, Result, anyhow, bail};
@@ -22,9 +20,7 @@ use std::io::{IsTerminal, Read};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 
-// Re-export the arg types that are used by the CLI
-use super::args::PlacementArgs;
-pub use super::args::{MultiArgs, PromptArgs, RescueArgs, SetupFlags};
+use super::args::{AddArgs, MultiArgs, PlacementArgs, RescueArgs};
 
 /// Variable name exposed to templates for stdin input lines
 const STDIN_INPUT_VAR: &str = "input";
@@ -231,35 +227,23 @@ struct HeadlessReceipt<'a> {
     post_create_hooks_run: usize,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_headless(
-    branch_name: Option<&str>,
-    pr: Option<PrReference>,
-    forge: Option<Forge>,
-    auto_name: bool,
-    base: Option<&str>,
-    name: Option<&str>,
-    target_name: Option<&str>,
-    parent_session: Option<&str>,
-    prompt: &PromptArgs,
-    setup: &SetupFlags,
-    rescue: &RescueArgs,
-    multi: &MultiArgs,
-    layout: Option<&str>,
-    fork: Option<&str>,
-    wait: bool,
-    dry_run: bool,
-    mode_override: Option<MuxMode>,
-    json: bool,
-    config_override: Option<&std::path::Path>,
-) -> Result<()> {
+fn run_headless(args: &AddArgs) -> Result<()> {
+    let AddArgs {
+        prompt,
+        setup,
+        rescue,
+        multi,
+        ..
+    } = args;
+
     if crate::sandbox::guest::is_sandbox_guest() {
         bail!("--headless is not supported from inside a sandbox");
     }
-    if auto_name {
+    if args.auto_name {
         bail!("--auto-name cannot be used with --headless");
     }
-    if target_name.is_some() || parent_session.is_some() || mode_override.is_some() {
+    if args.target_name.is_some() || args.parent_session.is_some() || args.mode_override().is_some()
+    {
         bail!("Multiplexer target options cannot be used with --headless");
     }
     if prompt.has_any() || prompt.prompt_file_only {
@@ -280,19 +264,26 @@ fn run_headless(
     {
         bail!("Multi-worktree options cannot be used with --headless");
     }
-    if layout.is_some() || fork.is_some() || wait || dry_run {
+    if args.layout.is_some() || args.fork.is_some() || args.wait || args.dry_run {
         bail!("Layout, fork, wait, and dry-run options cannot be used with --headless");
     }
 
     check_preconditions(true)?;
-    let pr_checkout = pr
-        .map(|pr_reference| pr_reference.resolve(forge, branch_name, false))
+    let base = args.base.as_deref();
+    let pr_checkout = args
+        .pr
+        .as_ref()
+        .map(|pr_reference| pr_reference.resolve(args.forge, args.branch_name.as_deref(), false))
         .transpose()?;
     let branch_name = match &pr_checkout {
         Some(checkout) => checkout.local_branch.as_str(),
-        None => branch_name.context("A branch name is required with --headless")?,
+        None => args
+            .branch_name
+            .as_deref()
+            .context("A branch name is required with --headless")?,
     };
-    let (config, config_location) = config::Config::load_with_location(None, config_override)?;
+    let (config, config_location) =
+        config::Config::load_with_location(None, args.config.as_deref())?;
     let mux = create_backend(detect_backend());
     let context = workflow::WorkflowContext::new(config, mux, config_location)?;
     if pr_checkout.is_none()
@@ -304,7 +295,7 @@ fn run_headless(
             branch_name
         );
     }
-    let handle = crate::naming::derive_handle(branch_name, name, &context.config)?;
+    let handle = crate::naming::derive_handle(branch_name, args.name.as_deref(), &context.config)?;
     // A PR checkout targets the PR's base branch, so the configured base
     // branch does not apply.
     let configured_base = if base.is_none() && pr_checkout.is_none() {
@@ -318,7 +309,7 @@ fn run_headless(
     };
     let options = SetupOptions::new(!setup.no_hooks, !setup.no_file_ops, false);
 
-    if !json {
+    if !args.json {
         super::announce_hooks(
             &context.config,
             Some(&options),
@@ -340,12 +331,12 @@ fn run_headless(
             options,
             mode_override: None,
             agent: None,
-            is_explicit_name: name.is_some(),
+            is_explicit_name: args.name.is_some(),
             prompt_file_only: false,
             fork_source: None,
             rescue: None,
         },
-        json,
+        args.json,
     )
     .with_context(|| {
         format!(
@@ -354,7 +345,7 @@ fn run_headless(
         )
     })?;
 
-    if json {
+    if args.json {
         let receipt = HeadlessReceipt {
             schema_version: 1,
             handle: &result.resolved_handle,
@@ -412,39 +403,16 @@ fn check_remote_options(spec: &RemoteSpec, options: &[(bool, &str)]) -> Result<(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn run(
-    branch_name: Option<&str>,
-    pr: Option<PrReference>,
-    forge: Option<Forge>,
-    auto_name: bool,
-    base: Option<&str>,
-    name: Option<String>,
-    target_name: Option<String>,
-    parent_session: Option<String>,
-    prompt_args: PromptArgs,
-    setup: SetupFlags,
-    rescue: RescueArgs,
-    multi: MultiArgs,
-    layout: Option<String>,
-    continue_session: bool,
-    fork: Option<String>,
-    wait: bool,
-    dry_run: bool,
-    mode_override: Option<MuxMode>,
-    headless: bool,
-    json: bool,
-    config_override: Option<&std::path::Path>,
-    remote: Option<RemoteSpec>,
-) -> Result<()> {
-    if rescue.with_changes {
-        if base.is_some() {
+pub fn run(args: AddArgs, remote: Option<RemoteSpec>) -> Result<()> {
+    let mode_override = args.mode_override();
+    if args.rescue.with_changes {
+        if args.base.is_some() {
             bail!(
                 "--with-changes cannot be used with --base: the moved changes are relative to \
                  the current HEAD, so the new branch always starts from it"
             );
         }
-        if pr.is_some() {
+        if args.pr.is_some() {
             bail!(
                 "--with-changes cannot be used with --pr: the moved changes are relative to \
                  the current HEAD, not to the pull request"
@@ -455,41 +423,21 @@ pub fn run(
         check_remote_options(
             spec,
             &[
-                (headless, "--headless"),
-                (pr.is_some(), "--pr"),
-                (rescue.with_changes, "--with-changes"),
-                (fork.is_some(), "--fork"),
-                (continue_session, "--continue"),
-                (setup.open_if_exists, "--open-if-exists"),
-                (setup.sandbox, "--sandbox"),
-                (target_name.is_some(), "--target-name"),
+                (args.headless, "--headless"),
+                (args.pr.is_some(), "--pr"),
+                (args.rescue.with_changes, "--with-changes"),
+                (args.fork.is_some(), "--fork"),
+                (args.continue_session, "--continue"),
+                (args.setup.open_if_exists, "--open-if-exists"),
+                (args.setup.sandbox, "--sandbox"),
+                (args.target_name.is_some(), "--target-name"),
                 (mode_override == Some(MuxMode::Session), "Session mode"),
-                (dry_run, "--dry-run"),
+                (args.dry_run, "--dry-run"),
             ],
         )?;
     }
-    if headless {
-        return run_headless(
-            branch_name,
-            pr,
-            forge,
-            auto_name,
-            base,
-            name.as_deref(),
-            target_name.as_deref(),
-            parent_session.as_deref(),
-            &prompt_args,
-            &setup,
-            &rescue,
-            &multi,
-            layout.as_deref(),
-            fork.as_deref(),
-            wait,
-            dry_run,
-            mode_override,
-            json,
-            config_override,
-        );
+    if args.headless {
+        return run_headless(&args);
     }
 
     // Inside a sandbox guest, route through RPC to the host supervisor; an
@@ -497,41 +445,37 @@ pub fn run(
     if crate::sandbox::guest::is_sandbox_guest()
         || crate::remote::node::spawn::session_parent().is_some()
     {
-        if dry_run {
-            bail!("--dry-run is not supported from inside a sandbox");
-        }
-        if layout.is_some() {
-            bail!("--layout is not supported from inside a sandbox");
-        }
-        if continue_session {
-            bail!("--continue is not supported from inside a sandbox");
-        }
-        if fork.is_some() {
-            bail!("--fork is not supported from inside a sandbox");
-        }
-        if config_override.is_some() {
-            bail!("--config is not supported from inside a sandbox");
-        }
-        if target_name.is_some() {
-            bail!("--target-name is not supported from inside a sandbox");
-        }
-        if parent_session.is_some() {
-            bail!("--parent-session is not supported from inside a sandbox");
-        }
-        return run_add_via_rpc(
-            branch_name,
-            auto_name,
-            &prompt_args,
-            &setup,
-            &rescue,
-            &multi,
-            base,
-            pr,
-            name.as_deref(),
-            wait,
-            mode_override,
-        );
+        return run_add_via_rpc(&args);
     }
+
+    let AddArgs {
+        branch_name,
+        pr,
+        forge,
+        auto_name,
+        base,
+        name,
+        target_name,
+        parent_session,
+        prompt: prompt_args,
+        setup,
+        rescue,
+        multi,
+        layout,
+        continue_session,
+        fork,
+        wait,
+        dry_run,
+        config: config_override,
+        placement: _,
+        mode: _,
+        session: _,
+        headless: _,
+        json: _,
+    } = args;
+    let branch_name = branch_name.as_deref();
+    let base = base.as_deref();
+    let config_override = config_override.as_deref();
 
     // Creation requires both git and a running multiplexer. A dry run only reads
     // repository and configuration state.
@@ -1496,65 +1440,73 @@ fn print_dry_run(
 ///
 /// Only a subset of `add` flags are supported over RPC. Unsupported flags
 /// are explicitly rejected with a clear error rather than silently ignored.
-#[allow(clippy::too_many_arguments)]
-fn run_add_via_rpc(
-    branch_name: Option<&str>,
-    auto_name: bool,
-    prompt_args: &PromptArgs,
-    setup: &SetupFlags,
-    rescue: &RescueArgs,
-    multi: &MultiArgs,
-    base: Option<&str>,
-    pr: Option<PrReference>,
-    name: Option<&str>,
-    wait: bool,
-    mode_override: Option<MuxMode>,
-) -> Result<()> {
+fn run_add_via_rpc(args: &AddArgs) -> Result<()> {
     use crate::sandbox::rpc::{RpcClient, RpcRequest, RpcResponse};
     use crate::workflow::prompt_loader::{PromptLoadArgs, load_prompt};
 
     // --- Validate: reject unsupported flags explicitly ---
-    if base.is_some() {
+    if args.dry_run {
+        bail!("--dry-run is not supported from inside a sandbox");
+    }
+    if args.layout.is_some() {
+        bail!("--layout is not supported from inside a sandbox");
+    }
+    if args.continue_session {
+        bail!("--continue is not supported from inside a sandbox");
+    }
+    if args.fork.is_some() {
+        bail!("--fork is not supported from inside a sandbox");
+    }
+    if args.config.is_some() {
+        bail!("--config is not supported from inside a sandbox");
+    }
+    if args.target_name.is_some() {
+        bail!("--target-name is not supported from inside a sandbox");
+    }
+    if args.parent_session.is_some() {
+        bail!("--parent-session is not supported from inside a sandbox");
+    }
+    if args.base.is_some() {
         bail!("--base is not supported from inside a sandbox");
     }
-    if pr.is_some() {
+    if args.pr.is_some() {
         bail!("--pr is not supported from inside a sandbox");
     }
-    if name.is_some() {
+    if args.name.is_some() {
         bail!("--name is not supported from inside a sandbox");
     }
-    if wait {
+    if args.wait {
         bail!("--wait is not supported from inside a sandbox");
     }
-    if rescue.with_changes {
+    if args.rescue.with_changes {
         bail!("--with-changes is not supported from inside a sandbox");
     }
-    if !multi.agent.is_empty() {
+    if !args.multi.agent.is_empty() {
         bail!("--agent is not supported from inside a sandbox (uses host config)");
     }
-    if multi.count.is_some() {
+    if args.multi.count.is_some() {
         bail!(
             "--count is not supported from inside a sandbox. Call workmux add multiple times instead."
         );
     }
-    if multi.foreach.is_some() {
+    if args.multi.foreach.is_some() {
         bail!("--foreach is not supported from inside a sandbox");
     }
-    if mode_override.is_some() {
+    if args.mode_override().is_some() {
         bail!(
             "Mode overrides (--mode / --session) are not supported from inside a sandbox \
              (host controls mode via its config)"
         );
     }
-    if prompt_args.prompt_file_only {
+    if args.prompt.prompt_file_only {
         bail!("--prompt-file-only is not supported from inside a sandbox");
     }
 
     // --- Resolve prompt via existing loader (handles -p, -P, -e) ---
     let prompt_content = load_prompt(&PromptLoadArgs {
-        prompt_editor: prompt_args.prompt_editor,
-        prompt_inline: prompt_args.prompt.as_deref(),
-        prompt_file: prompt_args.prompt_file.as_ref(),
+        prompt_editor: args.prompt.prompt_editor,
+        prompt_inline: args.prompt.prompt.as_deref(),
+        prompt_file: args.prompt.prompt_file.as_ref(),
     })?;
     let prompt_text = match prompt_content {
         Some(Prompt::Inline(text)) => Some(text),
@@ -1566,10 +1518,10 @@ fn run_add_via_rpc(
     };
 
     // --- Build RPC request ---
-    let rpc_branch = if auto_name {
+    let rpc_branch = if args.auto_name {
         None
     } else {
-        branch_name.map(|s| s.to_string())
+        args.branch_name.clone()
     };
 
     if let Some((root, parent)) = crate::remote::node::spawn::session_parent() {
@@ -1580,7 +1532,7 @@ fn run_add_via_rpc(
                 parent,
                 branch: rpc_branch,
                 prompt: prompt_text,
-                background: setup.background,
+                background: args.setup.background,
             },
         )?;
         println!("✓ Spawned agent: {}", spawned.branch);
@@ -1594,7 +1546,11 @@ fn run_add_via_rpc(
     let resp = client.call(&RpcRequest::SpawnAgent {
         prompt: prompt_text.unwrap_or_default(),
         branch_name: rpc_branch.clone(),
-        background: if setup.background { Some(true) } else { None },
+        background: if args.setup.background {
+            Some(true)
+        } else {
+            None
+        },
     })?;
 
     match resp {
