@@ -155,7 +155,7 @@ impl TmuxResize {
                     set_synced_extent(&tmux, position, actual_width);
                     self.record_applied_size(actual_width);
                     if let Some(wid) = window_id {
-                        reflow_all_sidebars_except(&tmux, wid);
+                        reflow_all_sidebars_except(&tmux, &config, wid);
                     }
                 } else if let Some(wid) = window_id {
                     self.suppress_once = true;
@@ -186,7 +186,7 @@ impl TmuxResize {
                     set_synced_extent(&tmux, position, actual_height);
                     self.record_applied_size(actual_height);
                     if let Some(wid) = window_id {
-                        reflow_all_sidebars_except(&tmux, wid);
+                        reflow_all_sidebars_except(&tmux, &config, wid);
                     }
                 } else if let Some(wid) = window_id {
                     self.suppress_once = true;

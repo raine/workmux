@@ -230,21 +230,35 @@ fn window_extent(tmux: &TmuxHost, window_id: &str, position: SidebarPosition) ->
         .filter(|&cells| cells > 0)
 }
 
+/// Give a window's sidebar the extent it should have. Leaves the sidebar alone
+/// when tmux can't say how large the window is.
+fn reflow_sidebar(
+    tmux: &TmuxHost,
+    config: &Config,
+    position: SidebarPosition,
+    synced: Option<u16>,
+    window_id: &str,
+    pane_id: &str,
+) {
+    if let Some(extent) = window_extent(tmux, window_id, position) {
+        let size = resolve_extent_for(config, position, extent, synced);
+        layout_tree::reflow_after_sidebar_add(tmux, window_id, pane_id, position, size);
+    }
+}
+
 /// Reflow all sidebar windows except the given one.
-pub(super) fn reflow_all_sidebars_except(tmux: &TmuxHost, exclude_window_id: &str) {
-    let config = Config::load(None).unwrap_or_default();
-    let position = read_sidebar_position(&tmux.host(), &config);
+pub(super) fn reflow_all_sidebars_except(
+    tmux: &TmuxHost,
+    config: &Config,
+    exclude_window_id: &str,
+) {
+    let position = read_sidebar_position(&tmux.host(), config);
     let synced = synced_extent(tmux, position);
 
     for (window_id, pane_id) in panes::list_sidebar_panes(tmux) {
-        if window_id == exclude_window_id {
-            continue;
+        if window_id != exclude_window_id {
+            reflow_sidebar(tmux, config, position, synced, &window_id, &pane_id);
         }
-        let Some(extent) = window_extent(tmux, &window_id, position) else {
-            continue;
-        };
-        let size = resolve_extent_for(&config, position, extent, synced);
-        layout_tree::reflow_after_sidebar_add(tmux, &window_id, &pane_id, position, size);
     }
 }
 
@@ -269,11 +283,7 @@ pub(super) fn reflow_all(tmux: &TmuxHost, exclude_window: Option<&str>) -> Resul
             continue;
         }
 
-        let Some(extent) = window_extent(tmux, &window_id, position) else {
-            continue;
-        };
-        let size = resolve_extent_for(&config, position, extent, synced);
-        layout_tree::reflow_after_sidebar_add(tmux, &window_id, &pane_id, position, size);
+        reflow_sidebar(tmux, &config, position, synced, &window_id, &pane_id);
     }
 
     Ok(())
@@ -287,10 +297,7 @@ pub(super) fn stop_all(tmux: &TmuxHost) {
 }
 
 fn enable(tmux: &TmuxHost) -> Result<()> {
-    tmux.cmd()
-        .args(&["set-option", "-g", "@workmux_sidebar_enabled", "1"])
-        .run()?;
-    Ok(())
+    tmux.set_option("@workmux_sidebar_enabled", Some("1"))
 }
 
 /// Ensure the sidebar is running globally across all tmux windows.
@@ -471,16 +478,6 @@ pub(super) fn toggle_session(tmux: &TmuxHost, appearance: &Appearance) -> Result
     }
 }
 
-/// The position and size of a window's sidebar, or `None` when tmux can't say
-/// how large the window is.
-fn get_sidebar_position_and_size(tmux: &TmuxHost, target: &str) -> Option<(SidebarPosition, u16)> {
-    let config = Config::load(None).unwrap_or_default();
-    let position = read_sidebar_position(&tmux.host(), &config);
-    let extent = window_extent(tmux, target, position)?;
-    let size = effective_size_for(tmux, &config, position, extent);
-    Some((position, size))
-}
-
 /// Resolve window ID from an optional argument, falling back to current window.
 fn resolve_target_window(tmux: &TmuxHost, window_id: Option<&str>) -> Result<String> {
     match window_id {
@@ -514,9 +511,12 @@ pub(super) fn sync(tmux: &TmuxHost, window_id: Option<&str>) -> Result<()> {
         return Ok(());
     }
 
-    let Some((position, size)) = get_sidebar_position_and_size(tmux, &target) else {
+    let config = Config::load(None).unwrap_or_default();
+    let position = read_sidebar_position(&tmux.host(), &config);
+    let Some(extent) = window_extent(tmux, &target, position) else {
         return Ok(());
     };
+    let size = effective_size_for(tmux, &config, position, extent);
     create_sidebar_in_window(tmux, &target, position, size)?;
 
     Ok(())
@@ -546,10 +546,10 @@ pub(super) fn reflow(tmux: &TmuxHost, window_id: Option<&str>) -> Result<()> {
         return Ok(());
     };
 
-    let Some((position, size)) = get_sidebar_position_and_size(tmux, &target) else {
-        return Ok(());
-    };
-    layout_tree::reflow_after_sidebar_add(tmux, &target, &sidebar_pane_id, position, size);
+    let config = Config::load(None).unwrap_or_default();
+    let position = read_sidebar_position(&tmux.host(), &config);
+    let synced = synced_extent(tmux, position);
+    reflow_sidebar(tmux, &config, position, synced, &target, &sidebar_pane_id);
     Ok(())
 }
 

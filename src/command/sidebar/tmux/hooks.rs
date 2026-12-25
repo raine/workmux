@@ -6,16 +6,48 @@ use crate::shell::shell_quote;
 
 use super::super::host::TmuxHost;
 
-/// All hook names installed by the sidebar.
-const HOOK_NAMES: &[&str] = &[
-    "after-new-window[99]",
-    "after-new-session[99]",
-    "window-resized[99]",
-    "after-select-window[98]",
-    "window-pane-changed[98]",
-    "client-session-changed[98]",
-    "after-kill-pane[98]",
-    "pane-exited[98]",
+/// What a sidebar hook does when it fires.
+#[derive(Clone, Copy)]
+enum HookAction {
+    /// Give a new window a sidebar.
+    Sync,
+    /// Reflow only the window named by the hook. A terminal resize emits one
+    /// window-resized event per affected window, so reflowing every window for
+    /// every event multiplies the work quadratically.
+    Reflow,
+    /// Signal the daemon that windows, sessions or panes changed.
+    Dirty,
+    /// Reflow the window that lost a pane, then signal the daemon.
+    ReflowAndDirty,
+}
+
+impl HookAction {
+    fn command(self, exe_arg: &str) -> String {
+        match self {
+            Self::Sync => {
+                run_shell_hook(&format!("{exe_arg} _sidebar-sync --window #{{window_id}}"))
+            }
+            Self::Reflow => run_shell_hook(&format!(
+                "{exe_arg} _sidebar-reflow --window #{{window_id}}"
+            )),
+            Self::Dirty => "run-shell -b 'kill -USR1 $(tmux show-option -gqv @workmux_sidebar_daemon_pid) 2>/dev/null || true'".to_string(),
+            Self::ReflowAndDirty => after_kill_pane_hook_command(exe_arg),
+        }
+    }
+}
+
+/// Every hook the sidebar installs, and removes when it stops.
+const HOOKS: &[(&str, HookAction)] = &[
+    ("after-new-window[99]", HookAction::Sync),
+    ("after-new-session[99]", HookAction::Sync),
+    ("window-resized[99]", HookAction::Reflow),
+    ("after-select-window[98]", HookAction::Dirty),
+    ("window-pane-changed[98]", HookAction::Dirty),
+    ("client-session-changed[98]", HookAction::Dirty),
+    ("after-kill-pane[98]", HookAction::ReflowAndDirty),
+    // Shell exits do not fire after-kill-pane. Wake the daemon so a lone
+    // sidebar can exit without waiting for the periodic tmux observation.
+    ("pane-exited[98]", HookAction::Dirty),
 ];
 
 /// Install tmux hooks so new windows automatically get a sidebar.
@@ -24,39 +56,16 @@ pub(crate) fn install_hooks(tmux: &TmuxHost) -> Result<()> {
     let exe_str = exe.to_str().ok_or_else(|| anyhow!("exe path not UTF-8"))?;
     let exe_arg = shell_quote(exe_str);
 
-    let sync_cmd = run_shell_hook(&format!("{exe_arg} _sidebar-sync --window #{{window_id}}"));
-
-    // Reflow only the window named by the hook. A terminal resize emits one
-    // window-resized event per affected window, so reflowing every window for
-    // every event multiplies the work quadratically.
-    let reflow_cmd = run_shell_hook(&format!(
-        "{exe_arg} _sidebar-reflow --window #{{window_id}}"
-    ));
-
-    // Dirty signal: send SIGUSR1 to daemon on window/session/pane changes
-    let dirty_cmd = "run-shell -b 'kill -USR1 $(tmux show-option -gqv @workmux_sidebar_daemon_pid) 2>/dev/null || true'";
-    let after_kill_pane_cmd = after_kill_pane_hook_command(&exe_arg);
-
-    let hooks: &[(&str, &str)] = &[
-        ("after-new-window[99]", &sync_cmd),
-        ("after-new-session[99]", &sync_cmd),
-        ("window-resized[99]", &reflow_cmd),
-        ("after-select-window[98]", dirty_cmd),
-        ("window-pane-changed[98]", dirty_cmd),
-        ("client-session-changed[98]", dirty_cmd),
-        ("after-kill-pane[98]", &after_kill_pane_cmd),
-        // Shell exits do not fire after-kill-pane. Wake the daemon so a lone
-        // sidebar can exit without waiting for the periodic tmux observation.
-        ("pane-exited[98]", dirty_cmd),
-    ];
-
-    let args = hook_install_args(hooks);
-    tmux.cmd().args(&args).run()?;
+    let hooks: Vec<(&str, String)> = HOOKS
+        .iter()
+        .map(|(hook, action)| (*hook, action.command(&exe_arg)))
+        .collect();
+    tmux.cmd().args(&hook_install_args(&hooks)).run()?;
 
     Ok(())
 }
 
-fn hook_install_args<'a>(hooks: &[(&'a str, &'a str)]) -> Vec<&'a str> {
+fn hook_install_args<'a>(hooks: &'a [(&str, String)]) -> Vec<&'a str> {
     let mut args = Vec::with_capacity(hooks.len() * 5);
     for (index, (hook, command)) in hooks.iter().enumerate() {
         if index > 0 {
@@ -83,7 +92,7 @@ fn tmux_double_quote(value: &str) -> String {
 
 /// Remove tmux hooks.
 pub(crate) fn remove_hooks(tmux: &TmuxHost) {
-    for hook in HOOK_NAMES {
+    for (hook, _) in HOOKS {
         let _ = tmux.cmd().args(&["set-hook", "-gu", hook]).run();
     }
 }
@@ -123,7 +132,8 @@ mod tests {
 
     #[test]
     fn install_args_separate_hook_commands() {
-        let args = hook_install_args(&[("first", "one"), ("second", "two")]);
+        let hooks = [("first", "one".to_string()), ("second", "two".to_string())];
+        let args = hook_install_args(&hooks);
 
         assert_eq!(
             args,
