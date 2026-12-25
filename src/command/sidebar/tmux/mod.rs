@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::{Result, anyhow};
 
-use crate::config::{Config, SidebarHeight, SidebarPosition, SidebarWidth};
+use crate::config::{Config, SidebarPosition};
 
 use self::hooks::{install_hooks, remove_hooks};
 use self::panes::{
@@ -25,7 +25,7 @@ use super::host::TmuxHost;
 use super::navigation::NavigationContext;
 use super::view::WindowView;
 use super::{
-    apply_cli_dimensions, configured_position, read_sidebar_filter_mode, read_sidebar_position,
+    Appearance, configured_position, read_sidebar_filter_mode, read_sidebar_position,
     resolve_extent_for, save_extent, saved_extent,
 };
 
@@ -293,26 +293,20 @@ fn enable(tmux: &TmuxHost) -> Result<()> {
 }
 
 /// Ensure the sidebar is running globally across all tmux windows.
-pub(super) fn on(
-    tmux: &TmuxHost,
-    position: Option<SidebarPosition>,
-    width: Option<SidebarWidth>,
-    height: Option<SidebarHeight>,
-) -> Result<()> {
+pub(super) fn on(tmux: &TmuxHost, appearance: &Appearance) -> Result<()> {
     let host = tmux.host();
     let mut config = Config::load(None)?;
     let scope = current_scope(tmux);
-    let appearance_changed = position.is_some() || width.is_some() || height.is_some();
-    apply_cli_dimensions(&mut config, width, height);
-    let position = if position.is_none() && matches!(&scope, SidebarScope::Global) {
+    appearance.apply_dimensions(&mut config);
+    let position = if appearance.position.is_none() && matches!(&scope, SidebarScope::Global) {
         read_sidebar_position(&host, &config)
     } else {
-        configured_position(&config, position)
+        configured_position(&config, appearance.position)
     };
 
     if matches!(&scope, SidebarScope::Sessions(_)) {
         stop_all(tmux);
-    } else if appearance_changed && matches!(&scope, SidebarScope::Global) {
+    } else if appearance.is_set() && matches!(&scope, SidebarScope::Global) {
         kill_all_sidebars_and_restore_layouts(tmux);
     }
 
@@ -375,46 +369,35 @@ fn focused_window(tmux: &TmuxHost) -> Result<String> {
 }
 
 /// Toggle the sidebar globally across all tmux windows.
-pub(super) fn toggle(
-    tmux: &TmuxHost,
-    position: Option<SidebarPosition>,
-    width: Option<SidebarWidth>,
-    height: Option<SidebarHeight>,
-) -> Result<()> {
+pub(super) fn toggle(tmux: &TmuxHost, appearance: &Appearance) -> Result<()> {
     // Determine intent based on the current window's state
     let current_window = focused_window(tmux)?;
     if find_sidebar_in_window(tmux, &current_window).unwrap_or(false) {
         stop_all(tmux);
         Ok(())
     } else {
-        on(tmux, position, width, height)
+        on(tmux, appearance)
     }
 }
 
 /// Ensure the sidebar is running for the current tmux session.
-pub(super) fn on_session(
-    tmux: &TmuxHost,
-    position: Option<SidebarPosition>,
-    width: Option<SidebarWidth>,
-    height: Option<SidebarHeight>,
-) -> Result<()> {
+pub(super) fn on_session(tmux: &TmuxHost, appearance: &Appearance) -> Result<()> {
     let host = tmux.host();
     let mut config = Config::load(None)?;
-    let appearance_changed = position.is_some() || width.is_some() || height.is_some();
-    apply_cli_dimensions(&mut config, width, height);
+    appearance.apply_dimensions(&mut config);
     let scope = current_scope(tmux);
     let session_id = get_current_session_id(tmux)?;
-    let position = if position.is_none() && !matches!(&scope, SidebarScope::Off) {
+    let position = if appearance.position.is_none() && !matches!(&scope, SidebarScope::Off) {
         read_sidebar_position(&host, &config)
     } else {
-        configured_position(&config, position)
+        configured_position(&config, appearance.position)
     };
 
     if matches!(&scope, SidebarScope::Global) {
         let mut optouts = current_optout_sessions(tmux);
         optouts.remove(&session_id);
         set_optout_sessions(tmux, &optouts);
-        if appearance_changed {
+        if appearance.is_set() {
             kill_sidebars_in_session(tmux, &session_id);
             set_sidebar_position(tmux, position);
         }
@@ -424,7 +407,7 @@ pub(super) fn on_session(
         return Ok(());
     }
 
-    if appearance_changed {
+    if appearance.is_set() {
         kill_sidebars_in_session(tmux, &session_id);
     }
     enable(tmux)?;
@@ -467,18 +450,13 @@ pub(super) fn off_session(tmux: &TmuxHost) -> Result<()> {
 }
 
 /// Toggle the sidebar for the current tmux session only.
-pub(super) fn toggle_session(
-    tmux: &TmuxHost,
-    position: Option<SidebarPosition>,
-    width: Option<SidebarWidth>,
-    height: Option<SidebarHeight>,
-) -> Result<()> {
+pub(super) fn toggle_session(tmux: &TmuxHost, appearance: &Appearance) -> Result<()> {
     let scope = current_scope(tmux);
     let session_id = get_current_session_id(tmux)?;
 
     if matches!(&scope, SidebarScope::Global) {
         return if session_opted_out(tmux, &session_id) {
-            on_session(tmux, position, width, height)
+            on_session(tmux, appearance)
         } else {
             off_session(tmux)
         };
@@ -488,7 +466,7 @@ pub(super) fn toggle_session(
     if find_sidebar_in_window(tmux, &current_window).unwrap_or(false) {
         off_session(tmux)
     } else {
-        on_session(tmux, position, width, height)
+        on_session(tmux, appearance)
     }
 }
 

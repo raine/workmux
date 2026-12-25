@@ -6,7 +6,7 @@ use std::fs::File;
 
 use anyhow::{Result, anyhow};
 
-use crate::config::{Config, SidebarHeight, SidebarPosition, SidebarWidth};
+use crate::config::Config;
 use crate::multiplexer::rex::RexBackend;
 use crate::multiplexer::rex::sidebar::RexSidebarObservation;
 use crate::multiplexer::{LivePaneInfo, Multiplexer};
@@ -16,7 +16,7 @@ use super::app::SidebarFilterMode;
 use super::daemon_ctrl::{ensure_daemon_running, kill_daemon, signal_daemon};
 use super::host::{RexHost, SidebarHost};
 use super::navigation::{NavAction, NavigationContext};
-use super::{apply_cli_dimensions, configured_position, rex_panes, session_state, zellij_panes};
+use super::{Appearance, configured_position, rex_panes, session_state, zellij_panes};
 
 /// Which sessions a scope change reaches.
 #[derive(Clone, Copy)]
@@ -28,13 +28,11 @@ pub(super) enum Reach {
 pub(super) fn on_zellij(
     host: &SidebarHost,
     instance_id: &str,
-    position: Option<SidebarPosition>,
-    width: Option<SidebarWidth>,
-    height: Option<SidebarHeight>,
+    appearance: &Appearance,
 ) -> Result<()> {
     let mut config = Config::load(None)?;
-    apply_cli_dimensions(&mut config, width, height);
-    let position = configured_position(&config, position);
+    appearance.apply_dimensions(&mut config);
+    let position = configured_position(&config, appearance.position);
     let previous = session_state::read(instance_id).unwrap_or_default();
     if previous
         .prefs
@@ -66,14 +64,12 @@ pub(super) fn off_zellij(host: &SidebarHost, instance_id: &str) -> Result<()> {
 pub(super) fn toggle_zellij(
     host: &SidebarHost,
     instance_id: &str,
-    position: Option<SidebarPosition>,
-    width: Option<SidebarWidth>,
-    height: Option<SidebarHeight>,
+    appearance: &Appearance,
 ) -> Result<()> {
     if zellij_panes::current_tab_has_sidebar(instance_id).unwrap_or(false) {
         off_zellij(host, instance_id)
     } else {
-        on_zellij(host, instance_id, position, width, height)
+        on_zellij(host, instance_id, appearance)
     }
 }
 
@@ -102,20 +98,18 @@ fn reach_session_from(reach: Reach, observation: &RexSidebarObservation) -> Resu
 fn on_rex_locked(
     rex: &RexHost,
     session: Option<&str>,
-    position: Option<SidebarPosition>,
-    width: Option<SidebarWidth>,
-    height: Option<SidebarHeight>,
+    appearance: &Appearance,
     observation: &RexSidebarObservation,
     layout_lock: File,
 ) -> Result<()> {
     let instance_id = rex.instance_id();
     let previous = session_state::read(instance_id)?;
     // A running sidebar keeps its size unless the command names one.
-    let set_width = width.is_some() || !previous.is_active();
-    let set_height = height.is_some() || !previous.is_active();
+    let set_width = appearance.width.is_some() || !previous.is_active();
+    let set_height = appearance.height.is_some() || !previous.is_active();
     let mut config = Config::load(None)?;
-    apply_cli_dimensions(&mut config, width, height);
-    let position = match position {
+    appearance.apply_dimensions(&mut config);
+    let position = match appearance.position {
         Some(position) => position,
         None if previous.is_active() => configured_position(&config, previous.prefs.position),
         None => configured_position(&config, None),
@@ -155,13 +149,7 @@ fn off_rex_locked(
     Ok(())
 }
 
-pub(super) fn on_rex(
-    rex: &RexHost,
-    reach: Reach,
-    position: Option<SidebarPosition>,
-    width: Option<SidebarWidth>,
-    height: Option<SidebarHeight>,
-) -> Result<()> {
+pub(super) fn on_rex(rex: &RexHost, reach: Reach, appearance: &Appearance) -> Result<()> {
     require_rex_block_for_reach(reach)?;
     let layout_lock = session_state::lock_layout(rex.instance_id())?;
     let observation = rex.backend().sidebar_observation()?;
@@ -169,9 +157,7 @@ pub(super) fn on_rex(
     on_rex_locked(
         rex,
         session.as_deref(),
-        position,
-        width,
-        height,
+        appearance,
         &observation,
         layout_lock,
     )
@@ -185,13 +171,7 @@ pub(super) fn off_rex(rex: &RexHost, reach: Reach) -> Result<()> {
     off_rex_locked(rex, session.as_deref(), &observation, layout_lock)
 }
 
-pub(super) fn toggle_rex(
-    rex: &RexHost,
-    reach: Reach,
-    position: Option<SidebarPosition>,
-    width: Option<SidebarWidth>,
-    height: Option<SidebarHeight>,
-) -> Result<()> {
+pub(super) fn toggle_rex(rex: &RexHost, reach: Reach, appearance: &Appearance) -> Result<()> {
     require_rex_block_for_reach(reach)?;
     let layout_lock = session_state::lock_layout(rex.instance_id())?;
     let observation = rex.backend().sidebar_observation()?;
@@ -208,9 +188,7 @@ pub(super) fn toggle_rex(
         on_rex_locked(
             rex,
             session.as_deref(),
-            position,
-            width,
-            height,
+            appearance,
             &observation,
             layout_lock,
         )

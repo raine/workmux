@@ -966,6 +966,16 @@ pub struct SidebarAppearanceArgs {
     height: Option<SidebarHeight>,
 }
 
+impl From<SidebarAppearanceArgs> for command::sidebar::Appearance {
+    fn from(args: SidebarAppearanceArgs) -> Self {
+        Self {
+            position: args.position,
+            width: args.width,
+            height: args.height,
+        }
+    }
+}
+
 #[derive(Subcommand, Debug)]
 pub enum SidebarAction {
     /// Ensure the sidebar is running
@@ -1457,20 +1467,13 @@ pub fn run() -> Result<()> {
         } => match action {
             Some(SidebarAction::On { appearance }) => {
                 if session {
-                    command::sidebar::on_session(
-                        appearance.position,
-                        appearance.width,
-                        appearance.height,
-                    )
+                    command::sidebar::on_session(&appearance.into())
                 } else {
-                    command::sidebar::on(appearance.position, appearance.width, appearance.height)
+                    command::sidebar::on(&appearance.into())
                 }
             }
             Some(SidebarAction::Off) => {
-                if appearance.position.is_some()
-                    || appearance.width.is_some()
-                    || appearance.height.is_some()
-                {
+                if command::sidebar::Appearance::from(appearance).is_set() {
                     anyhow::bail!(
                         "--position, --width, and --height only apply when enabling the sidebar"
                     );
@@ -1501,17 +1504,9 @@ pub fn run() -> Result<()> {
             }
             None => {
                 if session {
-                    command::sidebar::toggle_session(
-                        appearance.position,
-                        appearance.width,
-                        appearance.height,
-                    )
+                    command::sidebar::toggle_session(&appearance.into())
                 } else {
-                    command::sidebar::toggle(
-                        appearance.position,
-                        appearance.width,
-                        appearance.height,
-                    )
+                    command::sidebar::toggle(&appearance.into())
                 }
             }
         },

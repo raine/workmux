@@ -177,16 +177,28 @@ pub fn reflow_all(exclude_window: Option<&str>) -> Result<()> {
     }
 }
 
-fn apply_cli_dimensions(
-    config: &mut crate::config::Config,
-    width: Option<SidebarWidth>,
-    height: Option<SidebarHeight>,
-) {
-    if width.is_some() {
-        config.sidebar.width = width;
+/// The placement and size a command asked for. An unset field keeps what the
+/// config or a running sidebar has.
+#[derive(Debug, Default)]
+pub struct Appearance {
+    pub position: Option<SidebarPosition>,
+    pub width: Option<SidebarWidth>,
+    pub height: Option<SidebarHeight>,
+}
+
+impl Appearance {
+    pub fn is_set(&self) -> bool {
+        self.position.is_some() || self.width.is_some() || self.height.is_some()
     }
-    if height.is_some() {
-        config.sidebar.height = height;
+
+    /// Override the config's sizes with the ones the command named.
+    fn apply_dimensions(&self, config: &mut crate::config::Config) {
+        if self.width.is_some() {
+            config.sidebar.width.clone_from(&self.width);
+        }
+        if self.height.is_some() {
+            config.sidebar.height.clone_from(&self.height);
+        }
     }
 }
 
@@ -201,19 +213,13 @@ fn sidebar_mux() -> Result<(std::sync::Arc<dyn Multiplexer>, SidebarHost)> {
 }
 
 /// Ensure the sidebar is running globally across all windows.
-pub fn on(
-    position: Option<SidebarPosition>,
-    width: Option<SidebarWidth>,
-    height: Option<SidebarHeight>,
-) -> Result<()> {
+pub fn on(appearance: &Appearance) -> Result<()> {
     let (_, host) = sidebar_mux()?;
     match &host {
-        SidebarHost::Tmux(tmux) => tmux::on(tmux, position, width, height),
+        SidebarHost::Tmux(tmux) => tmux::on(tmux, appearance),
         // Zellij sidebars always cover the whole session.
-        SidebarHost::Zellij { instance_id } => {
-            placed::on_zellij(&host, instance_id, position, width, height)
-        }
-        SidebarHost::Rex(rex) => placed::on_rex(rex, Reach::All, position, width, height),
+        SidebarHost::Zellij { instance_id } => placed::on_zellij(&host, instance_id, appearance),
+        SidebarHost::Rex(rex) => placed::on_rex(rex, Reach::All, appearance),
     }
 }
 
@@ -231,36 +237,24 @@ pub fn off() -> Result<()> {
 }
 
 /// Toggle the sidebar globally across all windows.
-pub fn toggle(
-    position: Option<SidebarPosition>,
-    width: Option<SidebarWidth>,
-    height: Option<SidebarHeight>,
-) -> Result<()> {
+pub fn toggle(appearance: &Appearance) -> Result<()> {
     let (_, host) = sidebar_mux()?;
     match &host {
-        SidebarHost::Tmux(tmux) => tmux::toggle(tmux, position, width, height),
+        SidebarHost::Tmux(tmux) => tmux::toggle(tmux, appearance),
         SidebarHost::Zellij { instance_id } => {
-            placed::toggle_zellij(&host, instance_id, position, width, height)
+            placed::toggle_zellij(&host, instance_id, appearance)
         }
-        SidebarHost::Rex(rex) => placed::toggle_rex(rex, Reach::All, position, width, height),
+        SidebarHost::Rex(rex) => placed::toggle_rex(rex, Reach::All, appearance),
     }
 }
 
 /// Ensure the sidebar is running for the current session.
-pub fn on_session(
-    position: Option<SidebarPosition>,
-    width: Option<SidebarWidth>,
-    height: Option<SidebarHeight>,
-) -> Result<()> {
+pub fn on_session(appearance: &Appearance) -> Result<()> {
     let (_, host) = sidebar_mux()?;
     match &host {
-        SidebarHost::Tmux(tmux) => tmux::on_session(tmux, position, width, height),
-        SidebarHost::Zellij { instance_id } => {
-            placed::on_zellij(&host, instance_id, position, width, height)
-        }
-        SidebarHost::Rex(rex) => {
-            placed::on_rex(rex, Reach::CurrentSession, position, width, height)
-        }
+        SidebarHost::Tmux(tmux) => tmux::on_session(tmux, appearance),
+        SidebarHost::Zellij { instance_id } => placed::on_zellij(&host, instance_id, appearance),
+        SidebarHost::Rex(rex) => placed::on_rex(rex, Reach::CurrentSession, appearance),
     }
 }
 
@@ -275,20 +269,14 @@ pub fn off_session() -> Result<()> {
 }
 
 /// Toggle the sidebar for the current session only.
-pub fn toggle_session(
-    position: Option<SidebarPosition>,
-    width: Option<SidebarWidth>,
-    height: Option<SidebarHeight>,
-) -> Result<()> {
+pub fn toggle_session(appearance: &Appearance) -> Result<()> {
     let (_, host) = sidebar_mux()?;
     match &host {
-        SidebarHost::Tmux(tmux) => tmux::toggle_session(tmux, position, width, height),
+        SidebarHost::Tmux(tmux) => tmux::toggle_session(tmux, appearance),
         SidebarHost::Zellij { instance_id } => {
-            placed::toggle_zellij(&host, instance_id, position, width, height)
+            placed::toggle_zellij(&host, instance_id, appearance)
         }
-        SidebarHost::Rex(rex) => {
-            placed::toggle_rex(rex, Reach::CurrentSession, position, width, height)
-        }
+        SidebarHost::Rex(rex) => placed::toggle_rex(rex, Reach::CurrentSession, appearance),
     }
 }
 
