@@ -46,7 +46,6 @@ impl PaneKey {
     /// Parse a PaneKey from a filename.
     ///
     /// Returns None if the filename doesn't match the expected format.
-    #[allow(dead_code)] // Used in tests, may be used in future features
     pub fn from_filename(filename: &str) -> Option<Self> {
         let stem = filename.strip_suffix(".json")?;
         let parts: Vec<&str> = stem.splitn(3, "__").collect();

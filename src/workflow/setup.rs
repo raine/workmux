@@ -380,7 +380,6 @@ pub fn setup_environment(
 /// so the user sees VM boot progress in their terminal.
 ///
 /// Returns the VM name if booted, None otherwise.
-#[allow(clippy::too_many_arguments)]
 fn pre_boot_lima_vm(
     mux: &dyn crate::multiplexer::Multiplexer,
     config: &config::Config,

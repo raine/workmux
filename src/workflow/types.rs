@@ -168,28 +168,6 @@ pub struct SetupOptions {
 }
 
 impl SetupOptions {
-    /// Create SetupOptions with all options enabled
-    #[allow(dead_code)]
-    pub fn all() -> Self {
-        Self {
-            run_hooks: true,
-            run_file_ops: true,
-            run_pane_commands: true,
-            prompt_file_path: None,
-            focus_window: true,
-            working_dir: None,
-            config_root: None,
-            open_if_exists: false,
-            mode: MuxMode::default(),
-            target_window_name: None,
-            target_session_name: None,
-            window_session_name: None,
-            window_token: None,
-            primary_window: true,
-            resume_mode: ResumeMode::default(),
-        }
-    }
-
     /// Create SetupOptions with custom values
     pub fn new(run_hooks: bool, run_file_ops: bool, run_pane_commands: bool) -> Self {
         Self {
@@ -197,33 +175,6 @@ impl SetupOptions {
             run_file_ops,
             run_pane_commands,
             prompt_file_path: None,
-            focus_window: true,
-            working_dir: None,
-            config_root: None,
-            open_if_exists: false,
-            mode: MuxMode::default(),
-            target_window_name: None,
-            target_session_name: None,
-            window_session_name: None,
-            window_token: None,
-            primary_window: true,
-            resume_mode: ResumeMode::default(),
-        }
-    }
-
-    /// Create SetupOptions with a prompt file
-    #[allow(dead_code)]
-    pub fn with_prompt(
-        run_hooks: bool,
-        run_file_ops: bool,
-        run_pane_commands: bool,
-        prompt_file_path: Option<PathBuf>,
-    ) -> Self {
-        Self {
-            run_hooks,
-            run_file_ops,
-            run_pane_commands,
-            prompt_file_path,
             focus_window: true,
             working_dir: None,
             config_root: None,

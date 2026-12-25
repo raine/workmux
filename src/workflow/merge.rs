@@ -463,7 +463,6 @@ fn finish(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_pre_merge_hooks(
     context: &WorkflowContext,
     handle: &str,

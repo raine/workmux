@@ -1381,24 +1381,6 @@ impl ThemeScheme {
         Self::ALL[(idx + 1) % Self::ALL.len()]
     }
 
-    #[allow(dead_code)]
-    pub fn name(&self) -> &'static str {
-        match self {
-            ThemeScheme::Default => "Default",
-            ThemeScheme::Emberforge => "Emberforge",
-            ThemeScheme::GlacierSignal => "Glacier Signal",
-            ThemeScheme::ObsidianPop => "Obsidian Pop",
-            ThemeScheme::SlateGarden => "Slate Garden",
-            ThemeScheme::PhosphorArcade => "Phosphor Arcade",
-            ThemeScheme::Lasergrid => "Lasergrid",
-            ThemeScheme::Mossfire => "Mossfire",
-            ThemeScheme::NightSorbet => "Night Sorbet",
-            ThemeScheme::GraphiteCode => "Graphite Code",
-            ThemeScheme::FestivalCircuit => "Festival Circuit",
-            ThemeScheme::TealDrift => "Teal Drift",
-        }
-    }
-
     pub fn slug(&self) -> &'static str {
         match self {
             ThemeScheme::Default => "default",
@@ -2953,16 +2935,6 @@ pub fn validate_panes_config(panes: &[PaneConfig]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Validate layouts configuration by validating each layout's panes.
-#[cfg(test)]
-pub fn validate_layouts_config(layouts: &HashMap<String, LayoutConfig>) -> anyhow::Result<()> {
-    for (name, layout) in layouts {
-        validate_panes_config(&layout.panes)
-            .map_err(|e| anyhow::anyhow!("Invalid panes in layout '{}': {}", name, e))?;
-    }
-    Ok(())
-}
-
 /// Get the path to the global config file.
 ///
 /// Resolves via `$XDG_CONFIG_HOME/workmux/` (default `~/.config/workmux/`).
@@ -4192,7 +4164,7 @@ mod tests {
         NetworkConfig, NetworkPolicy, PaneConfig, SandboxConfig, SandboxRuntime, SandboxTarget,
         SidebarEnterAction, SidebarHeight, SidebarPosition, SidebarWidth, SplitDirection,
         ToolchainMode, WindowPlacement, WorktreeColumn, is_agent_command, validate_domain,
-        validate_group_add_entry, validate_layouts_config,
+        validate_group_add_entry,
     };
     use super::{DashboardConfig, InputExitKey, RemoteConfig, RemoteIsolation};
     use crate::test_support;
@@ -7907,24 +7879,6 @@ layouts:
     }
 
     #[test]
-    fn validate_layouts_valid() {
-        let mut layouts = HashMap::new();
-        layouts.insert(
-            "test".to_string(),
-            LayoutConfig {
-                panes: vec![
-                    PaneConfig {
-                        focus: true,
-                        ..pane("<agent:claude>")
-                    },
-                    split_pane("vim"),
-                ],
-            },
-        );
-        assert!(validate_layouts_config(&layouts).is_ok());
-    }
-
-    #[test]
     fn validate_panes_multiple_zoom_fails() {
         let panes = vec![
             PaneConfig {
@@ -8097,26 +8051,6 @@ panes:
 
         let err = super::validate_panes_config(&panes).unwrap_err();
         assert!(err.to_string().contains("invalid target 1"));
-    }
-
-    #[test]
-    fn validate_layouts_invalid_first_pane_has_split() {
-        let mut layouts = HashMap::new();
-        layouts.insert(
-            "bad".to_string(),
-            LayoutConfig {
-                panes: vec![PaneConfig {
-                    split: Some(SplitDirection::Horizontal),
-                    ..Default::default()
-                }],
-            },
-        );
-        let err = validate_layouts_config(&layouts).unwrap_err();
-        assert!(
-            err.to_string().contains("layout 'bad'"),
-            "error should mention layout name: {}",
-            err
-        );
     }
 
     #[test]
