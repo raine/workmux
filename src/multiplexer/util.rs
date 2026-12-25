@@ -3,6 +3,7 @@
 //! These helpers are shared between the multiplexer backends.
 
 use std::collections::HashMap;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -140,6 +141,10 @@ pub fn unix_pipe_handshake() -> Result<Box<dyn PaneHandshake>> {
 }
 
 /// Run a shell script detached via `nohup sh -c`.
+///
+/// The separate process group covers the time before `nohup` ignores hangups:
+/// a terminal's hangup goes to its foreground group, and the caller may exit
+/// right after this returns.
 pub fn run_detached_sh_c(script: &str) -> Result<()> {
     Command::new("nohup")
         .arg("sh")
@@ -148,6 +153,7 @@ pub fn run_detached_sh_c(script: &str) -> Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        .process_group(0)
         .spawn()
         .map(|_| ())
         .map_err(Into::into)

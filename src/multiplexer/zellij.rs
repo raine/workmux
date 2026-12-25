@@ -14,8 +14,8 @@ use tracing::{debug, warn};
 use crate::cmd::Cmd;
 use crate::config::{SplitDirection, WindowPlacement};
 
-use super::Multiplexer;
 use super::types::{CreateWindowParams, LivePaneInfo};
+use super::{Multiplexer, util};
 
 // Zero-width markers let workmux replace or remove only the status suffix it
 // owns, without mistaking user-provided title text or custom icons for status.
@@ -1300,32 +1300,15 @@ impl Multiplexer for ZellijBackend {
             .find(|t| t.name == full_name)
             .map(|t| t.tab_id().to_string());
 
-        let delay_secs = delay.as_secs();
-
-        let zellij = self.shell_command();
-        let cmd = if let Some(id) = tab_id {
-            // Use ID-based close (no need to focus the tab first)
-            format!(
-                "sleep {} && {} action close-tab-by-id {}",
-                delay_secs, zellij, id
-            )
-        } else {
-            // Fallback to name-based close
-            format!(
-                "sleep {} && {} action go-to-tab-name '{}' && {} action close-tab",
-                delay_secs,
-                zellij,
-                full_name.replace('\'', "'\\''"),
-                zellij
-            )
-        };
-
-        std::process::Command::new("sh")
-            .args(["-c", &cmd])
-            .spawn()
-            .context("Failed to spawn delayed close")?;
-
-        Ok(())
+        // The calling pane can exit before the delay ends, and its hangup would
+        // kill a script still attached to its terminal.
+        util::run_detached_sh_c(&delayed_close_script(
+            &self.shell_command(),
+            tab_id.as_deref(),
+            full_name,
+            delay,
+        ))
+        .context("Failed to spawn delayed close")
     }
 
     fn select_window(&self, prefix: &str, name: &str) -> Result<()> {
@@ -1764,9 +1747,45 @@ impl Multiplexer for ZellijBackend {
     }
 }
 
+/// Build the script that closes a tab after `delay`. Closing by ID leaves focus
+/// alone; without an ID the tab is focused by name first.
+fn delayed_close_script(
+    zellij: &str,
+    tab_id: Option<&str>,
+    full_name: &str,
+    delay: Duration,
+) -> String {
+    let delay_secs = delay.as_secs_f64();
+    match tab_id {
+        Some(id) => format!("sleep {delay_secs} && {zellij} action close-tab-by-id {id}"),
+        None => format!(
+            "sleep {delay_secs} && {zellij} action go-to-tab-name '{}' && {zellij} action close-tab",
+            full_name.replace('\'', "'\\''"),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_close_script_keeps_subsecond_delay() {
+        assert_eq!(
+            delayed_close_script("zellij", Some("7"), "wm-x", Duration::from_millis(100)),
+            "sleep 0.1 && zellij action close-tab-by-id 7"
+        );
+        assert_eq!(
+            delayed_close_script(
+                "zellij --session s",
+                None,
+                "wm-it's",
+                Duration::from_millis(1300)
+            ),
+            "sleep 1.3 && zellij --session s action go-to-tab-name 'wm-it'\\''s' \
+             && zellij --session s action close-tab"
+        );
+    }
 
     #[test]
     fn split_uses_attached_client_pane_even_with_spaces_in_command() {

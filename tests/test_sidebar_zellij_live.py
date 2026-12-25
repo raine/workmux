@@ -261,6 +261,71 @@ def test_background_tab_splits_the_requested_pane(live_zellij: LiveZellij) -> No
     assert left["pane_y"] == right["pane_y"] < bottom["pane_y"]
 
 
+@pytest.mark.parametrize("command", ["close", "remove -f own"])
+def test_worktree_tab_closes_after_its_calling_pane_exits(
+    live_zellij: LiveZellij, command: str
+) -> None:
+    mux = live_zellij
+    env = mux.env | {
+        "ZELLIJ": "0",
+        "ZELLIJ_SESSION_NAME": mux.session,
+        "ZELLIJ_PANE_ID": "0",
+    }
+
+    def run(*args: str) -> None:
+        subprocess.run(args, cwd=mux.root, env=env, check=True, timeout=30)
+
+    def tab_names() -> list[str]:
+        output = mux.action("list-tabs", "--json", check=False).stdout
+        return [tab["name"] for tab in json.loads(output)] if output.strip() else []
+
+    # The second pane keeps the tab open when the calling pane exits.
+    (mux.root / ".workmux.yaml").write_text(
+        f"worktree_dir: {mux.root}/trees\n"
+        "panes:\n  - {}\n  - split: horizontal\n    command: sleep 300\n"
+    )
+    run("git", "add", ".workmux.yaml")
+    run(
+        "git",
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.org",
+        "commit",
+        "-qm",
+        "initial",
+    )
+    run(str(mux.executable), "add", "own")
+    assert "wm-own" in tab_names()
+
+    log = mux.root / "sleep.log"
+    shim = mux.root / "shim" / "sleep"
+    shim.parent.mkdir()
+    shim.write_text(f'#!/bin/sh\necho "$1" >> {log}\nexec /bin/sleep "$@"\n')
+    shim.chmod(0o755)
+    script = mux.root / "leave.sh"
+    script.write_text(
+        f"export PATH={shim.parent}:$PATH\nexec {mux.executable} {command}\n"
+    )
+
+    caller = min(
+        pane["id"]
+        for pane in mux.panes()
+        if pane.get("tab_name") == "wm-own" and not pane["is_plugin"]
+    )
+    mux.action(
+        "write-chars", "--pane-id", f"terminal_{caller}", f"exec bash {script}\r"
+    )
+
+    assert poll_until(lambda: "wm-own" not in tab_names(), timeout=10), mux.panes()
+    assert float(log.read_text().split()[0]) > 0
+    worktree = mux.root / "trees" / "own"
+    if command == "close":
+        assert worktree.exists()
+    else:
+        assert poll_until(lambda: not worktree.exists(), timeout=10)
+
+
 def ui_geometry(panes: list[dict[str, Any]]) -> dict[int, tuple[int, ...]]:
     return {
         pane["id"]: tuple(
