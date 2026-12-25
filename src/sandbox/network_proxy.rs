@@ -10,6 +10,7 @@
 //! unapproved destinations even if it ignores the proxy env vars.
 
 use anyhow::{Context, Result};
+use base64::Engine as _;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
@@ -425,7 +426,7 @@ fn handle_proxy_connection(stream: TcpStream, ctx: &ProxyContext) -> Result<()> 
     debug!(hostname, port, "CONNECT request");
 
     // Verify auth token
-    let expected = format!("Basic {}", base64_encode(&format!("workmux:{}", ctx.token)));
+    let expected = basic_auth(&ctx.token);
     match proxy_auth {
         None => {
             debug!(hostname, "proxy auth missing");
@@ -562,33 +563,10 @@ fn write_error(writer: &mut impl Write, code: u16, message: &str) -> Result<()> 
     Ok(())
 }
 
-/// Simple base64 encoding (avoids adding a dependency for this one use).
-fn base64_encode(input: &str) -> String {
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let bytes = input.as_bytes();
-    let mut result = String::with_capacity(bytes.len().div_ceil(3) * 4);
-
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-
-        result.push(ALPHABET[((triple >> 18) & 0x3F) as usize] as char);
-        result.push(ALPHABET[((triple >> 12) & 0x3F) as usize] as char);
-        if chunk.len() > 1 {
-            result.push(ALPHABET[((triple >> 6) & 0x3F) as usize] as char);
-        } else {
-            result.push('=');
-        }
-        if chunk.len() > 2 {
-            result.push(ALPHABET[(triple & 0x3F) as usize] as char);
-        } else {
-            result.push('=');
-        }
-    }
-
-    result
+/// The `Proxy-Authorization` value a client holding `token` sends.
+fn basic_auth(token: &str) -> String {
+    let credentials = base64::engine::general_purpose::STANDARD.encode(format!("workmux:{token}"));
+    format!("Basic {credentials}")
 }
 
 /// Bidirectional byte tunnel between two TCP streams.
@@ -646,10 +624,6 @@ mod tests {
             token,
             _handle: handle,
         }
-    }
-
-    fn proxy_auth(token: &str) -> String {
-        format!("Basic {}", base64_encode(&format!("workmux:{token}")))
     }
 
     fn proxy_connect_request(host_port: &str, auth_header: &str, auth: &str) -> String {
@@ -855,15 +829,12 @@ mod tests {
         assert_eq!(port, 443);
     }
 
-    // ── base64 encoding test ────────────────────────────────────────────
-
     #[test]
-    fn base64_encode_basic_auth() {
-        assert_eq!(base64_encode("workmux:mytoken"), "d29ya211eDpteXRva2Vu");
-        assert_eq!(base64_encode(""), "");
-        assert_eq!(base64_encode("a"), "YQ==");
-        assert_eq!(base64_encode("ab"), "YWI=");
-        assert_eq!(base64_encode("abc"), "YWJj");
+    fn basic_auth_matches_known_vectors() {
+        // One token per base64 padding length.
+        assert_eq!(basic_auth("mytoken"), "Basic d29ya211eDpteXRva2Vu");
+        assert_eq!(basic_auth("abc"), "Basic d29ya211eDphYmM=");
+        assert_eq!(basic_auth("ab"), "Basic d29ya211eDphYg==");
     }
 
     // ── proxy server lifecycle tests ────────────────────────────────────
@@ -1023,7 +994,7 @@ mod tests {
         let request = proxy_connect_request(
             "example.com:443",
             "Proxy-Authorization",
-            &proxy_auth("wrong-token"),
+            &basic_auth("wrong-token"),
         );
         let response = proxy_request_status_line(proxy.port, &request);
         assert!(response.contains("407"));
@@ -1035,7 +1006,7 @@ mod tests {
         let request = proxy_connect_request(
             "example.com:443",
             "proxy-authorization",
-            &proxy_auth(&proxy.token),
+            &basic_auth(&proxy.token),
         );
         let response = proxy_request_status_line(proxy.port, &request);
         // Should NOT be 407 -- lowercase header must be accepted
@@ -1052,7 +1023,7 @@ mod tests {
         let request = proxy_connect_request(
             "example.com:80",
             "Proxy-Authorization",
-            &proxy_auth(&proxy.token),
+            &basic_auth(&proxy.token),
         );
         let response = proxy_request_status_line(proxy.port, &request);
         assert!(response.contains("403"));
@@ -1064,7 +1035,7 @@ mod tests {
         let request = proxy_connect_request(
             "denied.com:443",
             "Proxy-Authorization",
-            &proxy_auth(&proxy.token),
+            &basic_auth(&proxy.token),
         );
         let response = proxy_request_status_line(proxy.port, &request);
         assert!(response.contains("403"));
@@ -1143,7 +1114,7 @@ mod tests {
         let request = proxy_connect_request(
             "8.8.8.8:443",
             "Proxy-Authorization",
-            &proxy_auth(&proxy.token),
+            &basic_auth(&proxy.token),
         );
         let response = proxy_request_status_line(proxy.port, &request);
         assert!(response.contains("403"));
