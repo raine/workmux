@@ -120,211 +120,91 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
     }
     match action {
         // Global
-        Action::ShowHelp => {
-            app.show_help = true;
-            false
-        }
-        Action::Quit => {
-            match app.active_tab {
-                DashboardTab::Agents => {
-                    if !app.filter_text.is_empty() {
-                        app.filter_text.clear();
-                        app.apply_filters();
-                    } else {
-                        app.should_quit = true;
-                    }
-                }
-                DashboardTab::Worktrees => {
-                    if !app.worktree_filter_text.is_empty() {
-                        app.worktree_filter_text.clear();
-                        app.trigger_worktree_refetch();
-                    } else {
-                        app.should_quit = true;
-                    }
+        Action::ShowHelp => app.show_help = true,
+        Action::Quit => match app.active_tab {
+            DashboardTab::Agents => {
+                if !app.filter_text.is_empty() {
+                    app.filter_text.clear();
+                    app.apply_filters();
+                } else {
+                    app.should_quit = true;
                 }
             }
-            false
-        }
+            DashboardTab::Worktrees => {
+                if !app.worktree_filter_text.is_empty() {
+                    app.worktree_filter_text.clear();
+                    app.trigger_worktree_refetch();
+                } else {
+                    app.should_quit = true;
+                }
+            }
+        },
 
         // Dashboard navigation
-        Action::Next => {
-            app.next();
-            false
-        }
-        Action::Previous => {
-            app.previous();
-            false
-        }
-        Action::JumpToSelected => {
-            app.jump_to_selected();
-            false
-        }
-        Action::JumpToIndex(idx) => {
-            app.jump_to_index(idx);
-            false
-        }
-        Action::JumpToLast => {
-            app.jump_to_last();
-            false
-        }
-        Action::PeekSelected => {
-            app.peek_selected();
-            false
-        }
+        Action::Next => app.next(),
+        Action::Previous => app.previous(),
+        Action::JumpToSelected => app.jump_to_selected(),
+        Action::JumpToIndex(idx) => app.jump_to_index(idx),
+        Action::JumpToLast => app.jump_to_last(),
+        Action::PeekSelected => app.peek_selected(),
 
         // Dashboard commands
-        Action::CycleColorScheme => {
-            app.cycle_color_scheme();
-            false
-        }
-        Action::CycleSortMode => {
-            app.cycle_sort_mode();
-            false
-        }
-        Action::ToggleScopeFilter => {
-            app.toggle_scope_mode();
-            false
-        }
-        Action::ToggleStaleFilter => {
-            app.toggle_stale_filter();
-            false
-        }
+        Action::CycleColorScheme => app.cycle_color_scheme(),
+        Action::CycleSortMode => app.cycle_sort_mode(),
+        Action::ToggleScopeFilter => app.toggle_scope_mode(),
+        Action::ToggleStaleFilter => app.toggle_stale_filter(),
         Action::EnterInputMode => {
             if app.table_state.selected().is_some() && !app.agents.is_empty() {
                 app.input_mode = true;
             }
-            false
         }
-        Action::ExitInputMode => {
-            app.input_mode = false;
-            false
-        }
+        Action::ExitInputMode => app.input_mode = false,
         Action::ScrollPreviewUp => {
-            app.scroll_preview_up(app.preview_height, app.preview_line_count);
-            false
+            app.scroll_preview_up(app.preview_height, app.preview_line_count)
         }
         Action::ScrollPreviewDown => {
-            app.scroll_preview_down(app.preview_height, app.preview_line_count);
-            false
+            app.scroll_preview_down(app.preview_height, app.preview_line_count)
         }
-        Action::IncreasePreviewSize => {
-            app.increase_preview_size();
-            false
-        }
-        Action::DecreasePreviewSize => {
-            app.decrease_preview_size();
-            false
-        }
-        Action::LoadWipDiff => {
-            app.load_diff(false);
-            false
-        }
-        Action::SendCommitDashboard => {
-            app.send_commit_to_selected();
-            false
-        }
-        Action::TriggerMergeDashboard => {
-            app.trigger_merge_for_selected();
-            false
-        }
-        Action::KillSelected => {
-            app.kill_selected();
-            false
-        }
-        Action::OpenTip => {
-            app.open_tip();
-            false
-        }
-        Action::DismissTip => {
-            app.dismiss_tip();
-            false
-        }
+        Action::IncreasePreviewSize => app.increase_preview_size(),
+        Action::DecreasePreviewSize => app.decrease_preview_size(),
+        Action::LoadWipDiff => app.load_diff(false),
+        Action::SendCommitDashboard => app.send_commit_to_selected(),
+        Action::TriggerMergeDashboard => app.trigger_merge_for_selected(),
+        Action::KillSelected => app.kill_selected(),
+        Action::OpenTip => app.open_tip(),
+        Action::DismissTip => app.dismiss_tip(),
 
         // Shared (both tabs)
-        Action::OpenPr => {
-            app.open_pr_for_selected();
-            false
-        }
-        Action::OpenPrChecks => {
-            app.open_pr_checks_for_selected();
-            false
-        }
+        Action::OpenPr => app.open_pr_for_selected(),
+        Action::OpenPrChecks => app.open_pr_checks_for_selected(),
 
         // Tab switching
-        Action::SwitchTab => {
-            app.switch_tab();
-            false
-        }
+        Action::SwitchTab => app.switch_tab(),
 
         // Worktree view
-        Action::WorktreeNext => {
-            app.worktree_next();
-            false
-        }
-        Action::WorktreePrevious => {
-            app.worktree_previous();
-            false
-        }
-        Action::WorktreeJumpToIndex(idx) => {
-            app.worktree_jump_to_index(idx);
-            false
-        }
-        Action::ToggleWorktreeMark => {
-            app.toggle_worktree_mark();
-            false
-        }
-        Action::ClearWorktreeMarks => {
-            app.marked.clear();
-            false
-        }
-        Action::RemoveSelectedWorktree => {
-            app.remove_selected_worktree();
-            false
-        }
-        Action::CloseSelectedWorktreeWindow => {
-            app.close_selected_worktree_window();
-            false
-        }
-        Action::StartSweep => {
-            app.start_sweep();
-            false
-        }
-        Action::CycleWorktreeSortMode => {
-            app.cycle_worktree_sort_mode();
-            false
-        }
-        Action::JumpToSelectedWorktree => {
-            app.jump_to_selected_worktree();
-            false
-        }
-        Action::ShowProjectPicker => {
-            app.show_project_picker();
-            false
-        }
-        Action::ShowBaseBranchPicker => {
-            app.show_base_branch_picker();
-            false
-        }
-        Action::AddWorktree => {
-            app.show_add_worktree();
-            false
-        }
+        Action::WorktreeNext => app.worktree_next(),
+        Action::WorktreePrevious => app.worktree_previous(),
+        Action::WorktreeJumpToIndex(idx) => app.worktree_jump_to_index(idx),
+        Action::ToggleWorktreeMark => app.toggle_worktree_mark(),
+        Action::ClearWorktreeMarks => app.marked.clear(),
+        Action::RemoveSelectedWorktree => app.remove_selected_worktree(),
+        Action::CloseSelectedWorktreeWindow => app.close_selected_worktree_window(),
+        Action::StartSweep => app.start_sweep(),
+        Action::CycleWorktreeSortMode => app.cycle_worktree_sort_mode(),
+        Action::JumpToSelectedWorktree => app.jump_to_selected_worktree(),
+        Action::ShowProjectPicker => app.show_project_picker(),
+        Action::ShowBaseBranchPicker => app.show_base_branch_picker(),
+        Action::AddWorktree => app.show_add_worktree(),
 
         // Filter mode (tab-aware)
-        Action::EnterFilterMode => {
-            match app.active_tab {
-                DashboardTab::Agents => app.filter_active = true,
-                DashboardTab::Worktrees => app.worktree_filter_active = true,
-            }
-            false
-        }
-        Action::AcceptFilter => {
-            match app.active_tab {
-                DashboardTab::Agents => app.filter_active = false,
-                DashboardTab::Worktrees => app.worktree_filter_active = false,
-            }
-            false
-        }
+        Action::EnterFilterMode => match app.active_tab {
+            DashboardTab::Agents => app.filter_active = true,
+            DashboardTab::Worktrees => app.worktree_filter_active = true,
+        },
+        Action::AcceptFilter => match app.active_tab {
+            DashboardTab::Agents => app.filter_active = false,
+            DashboardTab::Worktrees => app.worktree_filter_active = false,
+        },
         Action::ClearFilter => {
             match app.active_tab {
                 DashboardTab::Agents => {
@@ -339,7 +219,6 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                     app.trigger_worktree_refetch();
                 }
             }
-            false
         }
         Action::FilterAppendChar(c) => {
             match app.active_tab {
@@ -353,7 +232,6 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                     app.trigger_worktree_refetch();
                 }
             }
-            false
         }
         Action::FilterDeleteChar => {
             match app.active_tab {
@@ -367,44 +245,36 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                     app.trigger_worktree_refetch();
                 }
             }
-            false
         }
 
         // Input mode
         Action::SendKey(key) => {
             app.send_key_to_selected(&key);
             app.refresh_preview();
-            true // Signal that preview was refreshed
+            return true;
         }
 
         // Diff view
-        Action::CloseDiff => {
-            app.close_diff();
-            false
-        }
+        Action::CloseDiff => app.close_diff(),
         Action::ScrollUp => {
             if let ViewMode::Diff(ref mut diff) = app.view_mode {
                 diff.scroll_up();
             }
-            false
         }
         Action::ScrollDown => {
             if let ViewMode::Diff(ref mut diff) = app.view_mode {
                 diff.scroll_down();
             }
-            false
         }
         Action::ScrollPageUp => {
             if let ViewMode::Diff(ref mut diff) = app.view_mode {
                 diff.scroll_page_up();
             }
-            false
         }
         Action::ScrollPageDown => {
             if let ViewMode::Diff(ref mut diff) = app.view_mode {
                 diff.scroll_page_down();
             }
-            false
         }
         Action::ToggleDiffType => {
             let is_branch_diff = if let ViewMode::Diff(ref diff) = app.view_mode {
@@ -413,75 +283,44 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                 false
             };
             app.load_diff(!is_branch_diff);
-            false
         }
-        Action::EnterPatchMode => {
-            app.enter_patch_mode();
-            false
-        }
-        Action::SendCommitDiff => {
-            app.send_commit_to_agent();
-            false
-        }
-        Action::TriggerMergeDiff => {
-            app.trigger_merge();
-            false
-        }
+        Action::EnterPatchMode => app.enter_patch_mode(),
+        Action::SendCommitDiff => app.send_commit_to_agent(),
+        Action::TriggerMergeDiff => app.trigger_merge(),
 
         // Patch mode
-        Action::StageAndNext => {
-            app.stage_and_next();
-            false
-        }
-        Action::SkipHunk => {
-            app.skip_hunk();
-            false
-        }
+        Action::StageAndNext => app.stage_and_next(),
+        Action::SkipHunk => app.skip_hunk(),
         Action::UndoStagedHunk => {
             app.undo_staged_hunk();
-            false
         }
         Action::SplitHunk => {
             app.split_current_hunk();
-            false
         }
         Action::StartComment => {
             if let ViewMode::Diff(ref mut diff) = app.view_mode {
                 diff.comment_input = Some(String::new());
             }
-            false
         }
-        Action::PrevHunk => {
-            app.prev_hunk();
-            false
-        }
+        Action::PrevHunk => app.prev_hunk(),
         Action::NextHunk => {
             let _ = app.next_hunk();
-            false
         }
-        Action::ExitPatchMode => {
-            app.exit_patch_mode();
-            false
-        }
+        Action::ExitPatchMode => app.exit_patch_mode(),
 
         // Comment input
         Action::CancelComment => {
             if let ViewMode::Diff(ref mut diff) = app.view_mode {
                 diff.comment_input = None;
             }
-            false
         }
-        Action::SendComment => {
-            app.send_hunk_comment();
-            false
-        }
+        Action::SendComment => app.send_hunk_comment(),
         Action::DeleteChar => {
             if let ViewMode::Diff(ref mut diff) = app.view_mode
                 && let Some(ref mut input) = diff.comment_input
             {
                 input.pop();
             }
-            false
         }
         Action::AppendChar(c) => {
             if let ViewMode::Diff(ref mut diff) = app.view_mode
@@ -489,7 +328,6 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
             {
                 input.push(c);
             }
-            false
         }
 
         // Command palette
@@ -501,9 +339,9 @@ pub fn apply_action(app: &mut App, action: Action) -> bool {
                 filter: String::new(),
                 cursor: 0,
             });
-            false
         }
     }
+    false
 }
 
 /// Build the list of palette commands available in the given context.
