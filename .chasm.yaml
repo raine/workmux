@@ -1,0 +1,17 @@
+worktree:
+  files:
+    symlink:
+    - CLAUDE.md
+    - tests/venv
+    - docs/node_modules
+    - .ignore
+    - history
+  hooks:
+    pre_merge:
+    - just check-ci
+  panes:
+  - focus: true
+    kind: agent
+  - command: (cd docs && bun install)
+    kind: terminal
+    split: right
