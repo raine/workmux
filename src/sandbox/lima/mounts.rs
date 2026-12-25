@@ -26,23 +26,6 @@ impl Mount {
             read_only: false,
         }
     }
-
-    /// Create a read-only mount
-    #[allow(dead_code)]
-    pub fn ro(path: PathBuf) -> Self {
-        Self {
-            guest_path: path.clone(),
-            host_path: path,
-            read_only: true,
-        }
-    }
-
-    /// Create a mount with different host and guest paths
-    #[allow(dead_code)]
-    pub fn with_guest_path(mut self, guest_path: PathBuf) -> Self {
-        self.guest_path = guest_path;
-        self
-    }
 }
 
 /// Determine the project root using git.

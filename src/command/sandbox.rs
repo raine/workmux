@@ -989,8 +989,7 @@ fn run_shell_container(exec: bool, command: Vec<String>, config: &Config) -> Res
             );
         }
 
-        let exec_args =
-            sandbox::build_container_exec_args(*container_runtime, container_name, &shell_cmd);
+        let exec_args = sandbox::build_container_exec_args(container_name, &shell_cmd);
 
         debug!(
             runtime = runtime_bin,

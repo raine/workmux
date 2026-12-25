@@ -189,7 +189,7 @@ pub fn ensure_vm_running(config: &Config, worktree_path: &Path) -> Result<String
     }
 
     let isolation = config.sandbox.lima.isolation();
-    let vm_name = super::instance_name(worktree_path, isolation.clone(), config)?;
+    let vm_name = super::instance_name(worktree_path, isolation.clone())?;
     acknowledge_reduced_git_isolation(config, &vm_name)?;
 
     debug!(vm_name = %vm_name, "checking Lima VM state");
