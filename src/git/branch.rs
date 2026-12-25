@@ -15,12 +15,9 @@ pub fn get_default_branch() -> Result<String> {
 /// Get the default branch for a repository at a specific path
 pub fn get_default_branch_in(workdir: Option<&Path>) -> Result<String> {
     // Try to get the default branch from the remote
-    let cmd = Cmd::new("git").args(&["symbolic-ref", "refs/remotes/origin/HEAD"]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    if let Ok(ref_name) = cmd.run_and_capture_stdout()
+    if let Ok(ref_name) = super::git_in(workdir)
+        .args(&["symbolic-ref", "refs/remotes/origin/HEAD"])
+        .run_and_capture_stdout()
         && let Some(branch) = ref_name.strip_prefix("refs/remotes/origin/")
     {
         debug!(branch = branch, "git:default branch from remote HEAD");
@@ -73,22 +70,16 @@ pub fn local_branch_exists(branch_name: &str) -> Result<bool> {
 /// Check if a local branch exists in a specific workdir.
 pub fn local_branch_exists_in(branch_name: &str, workdir: Option<&Path>) -> Result<bool> {
     let ref_name = format!("refs/heads/{}", branch_name);
-    let cmd = Cmd::new("git").args(&["show-ref", "--verify", "--quiet", &ref_name]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    cmd.run_as_check()
+    super::git_in(workdir)
+        .args(&["show-ref", "--verify", "--quiet", &ref_name])
+        .run_as_check()
 }
 
 /// Check if a branch exists in a specific workdir
 pub fn branch_exists_in(branch_name: &str, workdir: Option<&Path>) -> Result<bool> {
-    let cmd = Cmd::new("git").args(&["rev-parse", "--verify", "--quiet", branch_name]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    cmd.run_as_check()
+    super::git_in(workdir)
+        .args(&["rev-parse", "--verify", "--quiet", branch_name])
+        .run_as_check()
 }
 
 /// Parse a remote branch specification in the form "<remote>/<branch>"
@@ -196,17 +187,13 @@ pub fn list_checkout_branches() -> Result<Vec<String>> {
 /// List all local branches in a specific workdir, without excluding checked-out ones.
 /// Suitable for base branch selection where any local branch is a valid target.
 pub fn list_local_branches_in(workdir: Option<&Path>) -> Result<Vec<String>> {
-    let cmd = Cmd::new("git").args(&[
-        "for-each-ref",
-        "--format=%(refname:short)",
-        "--sort=refname",
-        "refs/heads/",
-    ]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    let output = cmd
+    let output = super::git_in(workdir)
+        .args(&[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "--sort=refname",
+            "refs/heads/",
+        ])
         .run_and_capture_stdout()
         .context("Failed to list local branches")?;
 
@@ -282,17 +269,14 @@ pub fn get_unmerged_branches_in(
 ) -> Result<HashSet<String>> {
     // Special handling for potential errors since base branch might not exist
     let no_merged_arg = format!("--no-merged={}", base_branch);
-    let cmd = Cmd::new("git").args(&[
-        "for-each-ref",
-        "--format=%(refname:short)",
-        &no_merged_arg,
-        "refs/heads/",
-    ]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    let result = cmd.run_and_capture_stdout();
+    let result = super::git_in(workdir)
+        .args(&[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            &no_merged_arg,
+            "refs/heads/",
+        ])
+        .run_and_capture_stdout();
 
     match result {
         Ok(stdout) => {
@@ -355,35 +339,27 @@ pub fn unset_branch_upstream_in(branch_name: &str, workdir: Option<&Path>) -> Re
         return Ok(());
     }
 
-    let cmd = Cmd::new("git").args(&["branch", "--unset-upstream", branch_name]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    cmd.run().context("Failed to unset branch upstream")?;
+    super::git_in(workdir)
+        .args(&["branch", "--unset-upstream", branch_name])
+        .run()
+        .context("Failed to unset branch upstream")?;
     Ok(())
 }
 
 pub(super) fn branch_has_upstream_in(branch_name: &str, workdir: Option<&Path>) -> Result<bool> {
     let merge_key = format!("branch.{}.merge", branch_name);
-    let has_merge_cmd = Cmd::new("git").args(&["config", "--get", &merge_key]);
-    let has_merge_cmd = match workdir {
-        Some(path) => has_merge_cmd.workdir(path),
-        None => has_merge_cmd,
-    };
-    let has_merge = has_merge_cmd.run_as_check()?;
+    let has_merge = super::git_in(workdir)
+        .args(&["config", "--get", &merge_key])
+        .run_as_check()?;
 
     if has_merge {
         return Ok(true);
     }
 
     let remote_key = format!("branch.{}.remote", branch_name);
-    let has_remote_cmd = Cmd::new("git").args(&["config", "--get", &remote_key]);
-    let has_remote_cmd = match workdir {
-        Some(path) => has_remote_cmd.workdir(path),
-        None => has_remote_cmd,
-    };
-    has_remote_cmd.run_as_check()
+    super::git_in(workdir)
+        .args(&["config", "--get", &remote_key])
+        .run_as_check()
 }
 
 /// Store the base branch/commit that a branch was created from
@@ -394,12 +370,10 @@ pub fn set_branch_base(branch: &str, base: &str) -> Result<()> {
 /// Store the base branch/commit in a specific workdir
 pub fn set_branch_base_in(branch: &str, base: &str, workdir: Option<&Path>) -> Result<()> {
     let config_key = format!("branch.{}.workmux-base", branch);
-    let cmd = Cmd::new("git").args(&["config", "--local", &config_key, base]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    cmd.run().context("Failed to set workmux-base config")?;
+    super::git_in(workdir)
+        .args(&["config", "--local", &config_key, base])
+        .run()
+        .context("Failed to set workmux-base config")?;
     Ok(())
 }
 
@@ -411,12 +385,8 @@ pub fn get_branch_base(branch: &str) -> Result<String> {
 /// Get the base branch for a given branch in a specific workdir
 pub fn get_branch_base_in(branch: &str, workdir: Option<&Path>) -> Result<String> {
     let config_key = format!("branch.{}.workmux-base", branch);
-    let cmd = Cmd::new("git").args(&["config", "--local", &config_key]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    let output = cmd
+    let output = super::git_in(workdir)
+        .args(&["config", "--local", &config_key])
         .run_and_capture_stdout()
         .context("Failed to get workmux-base config")?;
 

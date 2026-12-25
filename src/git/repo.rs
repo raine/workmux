@@ -3,8 +3,6 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::process::Command;
 
-use crate::cmd::Cmd;
-
 /// Check if a path is ignored by git (via .gitignore, global gitignore, etc.)
 pub fn is_path_ignored(repo_path: &Path, file_path: &str) -> bool {
     super::unattended_git(Some(repo_path))
@@ -79,12 +77,9 @@ pub fn is_git_repo() -> Result<bool> {
 
 /// Check if a specific path is in a git repository
 pub fn is_git_repo_in(workdir: Option<&Path>) -> Result<bool> {
-    let cmd = Cmd::new("git").args(&["rev-parse", "--git-dir"]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    cmd.run_as_check()
+    super::git_in(workdir)
+        .args(&["rev-parse", "--git-dir"])
+        .run_as_check()
 }
 
 pub fn get_repo_root_if_present() -> Result<Option<PathBuf>> {
@@ -141,12 +136,9 @@ fn repository_path_if_present(workdir: Option<&Path>, argument: &str) -> Result<
 
 /// Check if the repository at a specific path has any commits
 pub fn has_commits_in(workdir: Option<&Path>) -> Result<bool> {
-    let cmd = Cmd::new("git").args(&["rev-parse", "--verify", "--quiet", "HEAD"]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    cmd.run_as_check()
+    super::git_in(workdir)
+        .args(&["rev-parse", "--verify", "--quiet", "HEAD"])
+        .run_as_check()
 }
 
 /// Get the root directory of the git repository
@@ -156,12 +148,9 @@ pub fn get_repo_root() -> Result<PathBuf> {
 
 /// Get the root directory of a git repository in a specific workdir
 pub fn get_repo_root_in(workdir: Option<&Path>) -> Result<PathBuf> {
-    let cmd = Cmd::new("git").args(&["rev-parse", "--show-toplevel"]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    let path = cmd.run_and_capture_stdout()?;
+    let path = super::git_in(workdir)
+        .args(&["rev-parse", "--show-toplevel"])
+        .run_and_capture_stdout()?;
     Ok(PathBuf::from(path))
 }
 
@@ -196,12 +185,8 @@ pub fn get_git_common_dir() -> Result<PathBuf> {
 
 /// Get the common git directory for a repository at a specific path.
 pub fn get_git_common_dir_in(workdir: Option<&Path>) -> Result<PathBuf> {
-    let cmd = Cmd::new("git").args(&["rev-parse", "--git-common-dir"]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    let raw = cmd
+    let raw = super::git_in(workdir)
+        .args(&["rev-parse", "--git-common-dir"])
         .run_and_capture_stdout()
         .context("Failed to get git common directory")?;
 

@@ -49,10 +49,7 @@ pub fn create_worktree_in(
         .to_str()
         .ok_or_else(|| anyhow!("Invalid worktree path"))?;
 
-    let mut cmd = Cmd::new("git").arg("worktree").arg("add");
-    if let Some(path) = workdir {
-        cmd = cmd.workdir(path);
-    }
+    let mut cmd = super::git_in(workdir).arg("worktree").arg("add");
 
     if create_branch {
         cmd = cmd.arg("-b").arg(branch_name).arg(path_str);
@@ -345,12 +342,8 @@ fn parse_worktree_listing(output: &str) -> Result<WorktreeListing> {
 
 /// List worktrees without losing the identity of the primary porcelain entry.
 pub fn list_worktrees_with_main_in(workdir: Option<&Path>) -> Result<WorktreeListing> {
-    let cmd = Cmd::new("git").args(&["worktree", "list", "--porcelain"]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    let list = cmd
+    let list = super::git_in(workdir)
+        .args(&["worktree", "list", "--porcelain"])
         .run_and_capture_stdout()
         .context("Failed to list worktrees")?;
     let mut listing = parse_worktree_listing(&list)?;
@@ -388,12 +381,9 @@ pub fn set_worktree_meta_in(
     workdir: Option<&Path>,
 ) -> Result<()> {
     let config_key = format!("workmux.worktree.{}.{}", handle, key);
-    let cmd = Cmd::new("git").args(&["config", "--local", &config_key, value]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    cmd.run()
+    super::git_in(workdir)
+        .args(&["config", "--local", &config_key, value])
+        .run()
         .with_context(|| format!("Failed to set worktree metadata {}.{}", handle, key))?;
     Ok(())
 }
@@ -407,12 +397,11 @@ pub fn get_worktree_meta(handle: &str, key: &str) -> Option<String> {
 /// Retrieve per-worktree metadata from git config in a specific workdir.
 pub fn get_worktree_meta_in(handle: &str, key: &str, workdir: Option<&Path>) -> Option<String> {
     let config_key = format!("workmux.worktree.{}.{}", handle, key);
-    let cmd = Cmd::new("git").args(&["config", "--local", "--get", &config_key]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    cmd.run_and_capture_stdout().ok().filter(|s| !s.is_empty())
+    super::git_in(workdir)
+        .args(&["config", "--local", "--get", &config_key])
+        .run_and_capture_stdout()
+        .ok()
+        .filter(|s| !s.is_empty())
 }
 
 pub fn get_worktree_attachment(handle: &str) -> WorktreeAttachment {
@@ -513,12 +502,10 @@ pub fn get_all_worktree_meta_key_in(
     key_name: &str,
 ) -> std::collections::HashMap<String, String> {
     let pattern = format!(r"^workmux\.worktree\..*\.{}$", regex::escape(key_name));
-    let cmd = Cmd::new("git").args(&["config", "--local", "--get-regexp", &pattern]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    let output = cmd.run_and_capture_stdout().unwrap_or_default();
+    let output = super::git_in(workdir)
+        .args(&["config", "--local", "--get-regexp", &pattern])
+        .run_and_capture_stdout()
+        .unwrap_or_default();
 
     let mut values = std::collections::HashMap::new();
     let suffix = format!(".{}", key_name);
@@ -541,17 +528,15 @@ pub fn get_all_worktree_meta_key_in(
 pub fn get_all_worktree_modes_in(
     workdir: Option<&Path>,
 ) -> std::collections::HashMap<String, MuxMode> {
-    let cmd = Cmd::new("git").args(&[
-        "config",
-        "--local",
-        "--get-regexp",
-        r"^workmux\.worktree\..*\.mode$",
-    ]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    let output = cmd.run_and_capture_stdout().unwrap_or_default();
+    let output = super::git_in(workdir)
+        .args(&[
+            "config",
+            "--local",
+            "--get-regexp",
+            r"^workmux\.worktree\..*\.mode$",
+        ])
+        .run_and_capture_stdout()
+        .unwrap_or_default();
 
     let mut modes = std::collections::HashMap::new();
     for line in output.lines() {
@@ -682,12 +667,8 @@ fn config_project_name(directory: &Path, bare: bool) -> Result<String> {
 }
 
 fn main_worktree_info_in(workdir: Option<&Path>) -> Result<(PathBuf, bool)> {
-    let cmd = Cmd::new("git").args(&["worktree", "list", "--porcelain"]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    let list_str = cmd
+    let list_str = super::git_in(workdir)
+        .args(&["worktree", "list", "--porcelain"])
         .run_and_capture_stdout()
         .context("Failed to list worktrees while locating main worktree")?;
 

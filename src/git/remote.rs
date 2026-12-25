@@ -11,12 +11,8 @@ pub fn list_remotes() -> Result<Vec<String>> {
 
 /// Return a list of configured git remotes in a specific workdir
 pub fn list_remotes_in(workdir: Option<&Path>) -> Result<Vec<String>> {
-    let cmd = Cmd::new("git").arg("remote");
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    let output = cmd
+    let output = super::git_in(workdir)
+        .arg("remote")
         .run_and_capture_stdout()
         .context("Failed to list git remotes")?;
 
@@ -47,12 +43,9 @@ pub fn fetch_remote(remote: &str) -> Result<()> {
 
 /// Fetch updates from the given remote in a specific workdir
 pub fn fetch_remote_in(remote: &str, workdir: Option<&Path>) -> Result<()> {
-    let cmd = Cmd::new("git").args(&["fetch", remote]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    cmd.run()
+    super::git_in(workdir)
+        .args(&["fetch", remote])
+        .run()
         .with_context(|| format!("Failed to fetch from remote '{}'", remote))?;
     Ok(())
 }
@@ -68,17 +61,15 @@ pub fn fetch_prune() -> Result<()> {
 
 /// Fetch a specific refspec from a remote in a specific workdir.
 pub fn fetch_refspec_in(remote: &str, refspec: &str, workdir: Option<&Path>) -> Result<()> {
-    let cmd = Cmd::new("git").args(&["fetch", remote, refspec]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    cmd.run().with_context(|| {
-        format!(
-            "Failed to fetch refspec '{}' from remote '{}'",
-            refspec, remote
-        )
-    })?;
+    super::git_in(workdir)
+        .args(&["fetch", remote, refspec])
+        .run()
+        .with_context(|| {
+            format!(
+                "Failed to fetch refspec '{}' from remote '{}'",
+                refspec, remote
+            )
+        })?;
     Ok(())
 }
 
@@ -89,24 +80,18 @@ pub fn add_remote(name: &str, url: &str) -> Result<()> {
 
 /// Add a git remote if it doesn't exist in a specific workdir
 pub fn add_remote_in(name: &str, url: &str, workdir: Option<&Path>) -> Result<()> {
-    let cmd = Cmd::new("git").args(&["remote", "add", name, url]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    cmd.run()
+    super::git_in(workdir)
+        .args(&["remote", "add", name, url])
+        .run()
         .with_context(|| format!("Failed to add remote '{}' with URL '{}'", name, url))?;
     Ok(())
 }
 
 /// Set the URL for an existing git remote in a specific workdir
 pub fn set_remote_url_in(name: &str, url: &str, workdir: Option<&Path>) -> Result<()> {
-    let cmd = Cmd::new("git").args(&["remote", "set-url", name, url]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    cmd.run()
+    super::git_in(workdir)
+        .args(&["remote", "set-url", name, url])
+        .run()
         .with_context(|| format!("Failed to set URL for remote '{}' to '{}'", name, url))?;
     Ok(())
 }
@@ -120,12 +105,9 @@ pub fn get_remote_url(remote: &str) -> Result<String> {
 /// Get the remote URL for a given remote name in a specific workdir
 pub fn get_remote_url_in(remote: &str, workdir: Option<&Path>) -> Result<String> {
     let config_key = format!("remote.{}.url", remote);
-    let cmd = Cmd::new("git").args(&["config", "--get", &config_key]);
-    let cmd = match workdir {
-        Some(path) => cmd.workdir(path),
-        None => cmd,
-    };
-    cmd.run_and_capture_stdout()
+    super::git_in(workdir)
+        .args(&["config", "--get", &config_key])
+        .run_and_capture_stdout()
         .with_context(|| format!("Failed to get URL for remote '{}'", remote))
 }
 
