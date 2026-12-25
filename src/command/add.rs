@@ -551,19 +551,14 @@ pub fn run(args: AddArgs, remote: Option<RemoteSpec>) -> Result<()> {
     }
 
     // If using --auto-name and config has auto_name.background = true, run in background
-    if auto_name && options.focus_window {
-        let config = config::Config::load_with_override(
-            multi.agent.first().map(|s| s.as_str()),
-            config_override,
-        )?;
-        if config
+    if auto_name
+        && initial_config
             .auto_name
             .as_ref()
             .and_then(|c| c.background)
             .unwrap_or(false)
-        {
-            options.focus_window = false;
-        }
+    {
+        options.focus_window = false;
     }
 
     // Detect stdin input early
@@ -619,11 +614,8 @@ pub fn run(args: AddArgs, remote: Option<RemoteSpec>) -> Result<()> {
             } else {
                 // Single worktree mode - generate branch name now
                 let prompt_text = prompt.read_content()?;
-                let config = config::Config::load_with_override(
-                    multi.agent.first().map(|s| s.as_str()),
-                    config_override,
-                )?;
-                let generated = generate_branch_name_with_spinner(Some(&prompt_text), &config)?;
+                let generated =
+                    generate_branch_name_with_spinner(Some(&prompt_text), &initial_config)?;
                 (generated, Some(prompt), None, false)
             }
         } else if let Some(pr_reference) = pr {
