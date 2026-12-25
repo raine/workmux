@@ -1005,10 +1005,6 @@ struct CreationPlan<'a> {
 impl<'a> CreationPlan<'a> {
     /// Execute the creation plan, creating all worktrees according to the specs.
     fn execute(&mut self) -> Result<()> {
-        self.create_worktrees()
-    }
-
-    fn create_worktrees(&mut self) -> Result<()> {
         if self.specs.len() > 1 {
             if self.dry_run {
                 println!("Dry run for {} worktrees:", self.specs.len());
@@ -1144,16 +1140,7 @@ impl<'a> CreationPlan<'a> {
             let resolved_base = self.resolved_base.or(configured_base.as_deref());
 
             if self.dry_run {
-                print_dry_run(
-                    &context,
-                    &final_branch_name,
-                    &handle,
-                    resolved_base,
-                    self.remote_branch,
-                    &self.options,
-                    self.explicit_name.is_some(),
-                    self.rescue,
-                )?;
+                self.print_dry_run(&context, &final_branch_name, &handle, resolved_base)?;
                 continue;
             }
 
@@ -1314,126 +1301,123 @@ impl<'a> CreationPlan<'a> {
 
         Ok(())
     }
-}
 
-#[allow(clippy::too_many_arguments)]
-fn print_dry_run(
-    context: &workflow::WorkflowContext,
-    branch_name: &str,
-    handle: &str,
-    base_branch: Option<&str>,
-    remote_branch: Option<&str>,
-    options: &SetupOptions,
-    is_explicit_name: bool,
-    rescue: Option<&RescueArgs>,
-) -> Result<()> {
-    if context.config.panes.is_some() && context.config.windows.is_some() {
-        bail!("Cannot specify both 'panes' and 'windows' in configuration.");
-    }
-    if let Some(windows) = &context.config.windows {
-        if options.mode != MuxMode::Session {
-            bail!(
-                "'windows' configuration requires 'mode: session'. Either add 'mode: session' to your config or use --session flag."
-            );
+    /// Print what creating one worktree would do.
+    fn print_dry_run(
+        &self,
+        context: &workflow::WorkflowContext,
+        branch_name: &str,
+        handle: &str,
+        base_branch: Option<&str>,
+    ) -> Result<()> {
+        if context.config.panes.is_some() && context.config.windows.is_some() {
+            bail!("Cannot specify both 'panes' and 'windows' in configuration.");
         }
-        crate::config::validate_windows_config(windows)?;
-    }
-    if let Some(panes) = &context.config.panes {
-        crate::config::validate_panes_config(panes)?;
-    }
+        if let Some(windows) = &context.config.windows {
+            if self.options.mode != MuxMode::Session {
+                bail!(
+                    "'windows' configuration requires 'mode: session'. Either add 'mode: session' to your config or use --session flag."
+                );
+            }
+            crate::config::validate_windows_config(windows)?;
+        }
+        if let Some(panes) = &context.config.panes {
+            crate::config::validate_panes_config(panes)?;
+        }
 
-    let branch_exists = git::branch_exists_in(branch_name, Some(&context.execution_dir))?;
-    let base = if let Some(remote) = remote_branch {
-        remote.to_string()
-    } else if branch_exists {
-        "existing branch".to_string()
-    } else if let Some(base) = base_branch.filter(|base| !base.trim().is_empty()) {
-        base.to_string()
-    } else if context.jj {
-        crate::jj::default_base(&context.execution_dir)?
-    } else {
-        git::get_current_branch_in(&context.execution_dir)
-            .context("Failed to determine the current branch to use as the base")?
-    };
+        let branch_exists = git::branch_exists_in(branch_name, Some(&context.execution_dir))?;
+        let base = if let Some(remote) = self.remote_branch {
+            remote.to_string()
+        } else if branch_exists {
+            "existing branch".to_string()
+        } else if let Some(base) = base_branch.filter(|base| !base.trim().is_empty()) {
+            base.to_string()
+        } else if context.jj {
+            crate::jj::default_base(&context.execution_dir)?
+        } else {
+            git::get_current_branch_in(&context.execution_dir)
+                .context("Failed to determine the current branch to use as the base")?
+        };
 
-    let base_dir = context.worktree_base_dir()?;
-    let worktree_path = base_dir.join(handle);
-    let target_name = options.primary_mux_target_name(handle);
-    let target = MuxHandle::new(
-        context.mux.as_ref(),
-        options.mode,
-        &context.prefix,
-        target_name,
-    );
-
-    println!("Worktree: {}", worktree_path.display());
-    println!("Branch:   {}", branch_name);
-    println!("Base:     {}", base.trim());
-    println!(
-        "Target:   {} ({})",
-        target.full_name(),
-        mode_label(options.mode)
-    );
-    if is_explicit_name {
-        println!("Handle:   {}", handle);
-    }
-    if let Some(rescue) = rescue {
-        println!(
-            "Changes:  move {} from {}",
-            describe_transfer(rescue),
-            context.execution_dir.display()
+        let base_dir = context.worktree_base_dir()?;
+        let worktree_path = base_dir.join(handle);
+        let target_name = self.options.primary_mux_target_name(handle);
+        let target = MuxHandle::new(
+            context.mux.as_ref(),
+            self.options.mode,
+            &context.prefix,
+            target_name,
         );
-    }
 
-    println!("\nFiles to copy or symlink:");
-    if !options.run_file_ops {
-        println!("  (disabled)");
-    } else {
-        let operations = workflow::file_ops::resolve_file_operations(
-            &context.config_source_dir,
-            &worktree_path,
-            &context.config.files,
-        )?;
-        if operations.is_empty() {
-            println!("  (none)");
+        println!("Worktree: {}", worktree_path.display());
+        println!("Branch:   {}", branch_name);
+        println!("Base:     {}", base.trim());
+        println!(
+            "Target:   {} ({})",
+            target.full_name(),
+            mode_label(self.options.mode)
+        );
+        if self.explicit_name.is_some() {
+            println!("Handle:   {}", handle);
         }
-        for operation in operations {
-            let source = operation
-                .source
-                .strip_prefix(&context.config_source_dir)
-                .unwrap_or(&operation.source);
-            let destination = operation
-                .destination
-                .strip_prefix(&worktree_path)
-                .unwrap_or(&operation.destination);
-            let kind = match operation.kind {
-                workflow::file_ops::FileOperationKind::Copy => "copy",
-                workflow::file_ops::FileOperationKind::Symlink => "symlink",
-            };
+        if let Some(rescue) = self.rescue {
             println!(
-                "  {} -> {} ({})",
-                source.display(),
-                destination.display(),
-                kind
+                "Changes:  move {} from {}",
+                describe_transfer(rescue),
+                context.execution_dir.display()
             );
         }
-    }
 
-    println!("\nPost-create hooks:");
-    if !options.run_hooks {
-        println!("  (disabled)");
-    } else if let Some(hooks) = &context.config.post_create {
-        if hooks.is_empty() {
+        println!("\nFiles to copy or symlink:");
+        if !self.options.run_file_ops {
+            println!("  (disabled)");
+        } else {
+            let operations = workflow::file_ops::resolve_file_operations(
+                &context.config_source_dir,
+                &worktree_path,
+                &context.config.files,
+            )?;
+            if operations.is_empty() {
+                println!("  (none)");
+            }
+            for operation in operations {
+                let source = operation
+                    .source
+                    .strip_prefix(&context.config_source_dir)
+                    .unwrap_or(&operation.source);
+                let destination = operation
+                    .destination
+                    .strip_prefix(&worktree_path)
+                    .unwrap_or(&operation.destination);
+                let kind = match operation.kind {
+                    workflow::file_ops::FileOperationKind::Copy => "copy",
+                    workflow::file_ops::FileOperationKind::Symlink => "symlink",
+                };
+                println!(
+                    "  {} -> {} ({})",
+                    source.display(),
+                    destination.display(),
+                    kind
+                );
+            }
+        }
+
+        println!("\nPost-create hooks:");
+        if !self.options.run_hooks {
+            println!("  (disabled)");
+        } else if let Some(hooks) = &context.config.post_create {
+            if hooks.is_empty() {
+                println!("  (none)");
+            }
+            for hook in hooks {
+                println!("  {}", hook);
+            }
+        } else {
             println!("  (none)");
         }
-        for hook in hooks {
-            println!("  {}", hook);
-        }
-    } else {
-        println!("  (none)");
-    }
 
-    Ok(())
+        Ok(())
+    }
 }
 
 /// Route `workmux add` through SpawnAgent RPC when running inside a sandbox.
