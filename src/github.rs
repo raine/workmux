@@ -1747,6 +1747,120 @@ mod tests {
         assert_eq!(cli_issues[0].repository, "raine/workmux");
     }
 
+    fn cached_pr(number: u32) -> PrSummary {
+        PrSummary {
+            number,
+            title: "Title".into(),
+            state: "OPEN".into(),
+            is_draft: false,
+            checks: Some(CheckState::Success),
+            check_meta: None,
+            url: None,
+            closing_issues: Vec::new(),
+        }
+    }
+
+    fn cached_checks(passed: u32) -> CheckSummary {
+        CheckSummary {
+            state: CheckState::Pending { passed, total: 3 },
+            meta: None,
+        }
+    }
+
+    /// Pins the on-disk contract shared by the PR and check caches.
+    fn assert_cache_contract<T: Clone + std::fmt::Debug + PartialEq>(
+        file: &str,
+        load: fn() -> HashMap<PathBuf, HashMap<String, T>>,
+        save: fn(&HashMap<PathBuf, HashMap<String, T>>),
+        value: fn(u32) -> T,
+        value_json: fn(u32) -> serde_json::Value,
+    ) {
+        let entry = |branch: &str, n| HashMap::from([(branch.to_string(), value(n))]);
+        let repo = |name: &str| PathBuf::from(name);
+        let path = crate::xdg::cache_dir().unwrap().join(file);
+        let read_json = || -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+        };
+
+        assert!(load().is_empty());
+
+        save(&HashMap::from([
+            (repo("/kept"), entry("a", 1)),
+            (repo("/replaced"), entry("old", 1)),
+            (repo("/removed"), entry("a", 1)),
+        ]));
+        assert!(path.with_extension("json.lock").exists());
+
+        // Repositories missing from a save are kept, saved ones are replaced
+        // whole, and ones saved without entries are removed.
+        save(&HashMap::from([
+            (repo("/replaced"), entry("new", 2)),
+            (repo("/removed"), HashMap::new()),
+            (repo("/never-cached"), HashMap::new()),
+        ]));
+        assert_eq!(
+            read_json(),
+            serde_json::json!({
+                "/kept": { "a": value_json(1) },
+                "/replaced": { "new": value_json(2) },
+            })
+        );
+        assert_eq!(
+            load(),
+            HashMap::from([
+                (repo("/kept"), entry("a", 1)),
+                (repo("/replaced"), entry("new", 2)),
+            ])
+        );
+
+        std::fs::write(&path, "not json").unwrap();
+        assert!(load().is_empty());
+        save(&HashMap::from([(repo("/kept"), entry("a", 1))]));
+        assert_eq!(
+            read_json(),
+            serde_json::json!({ "/kept": { "a": value_json(1) } })
+        );
+    }
+
+    #[test]
+    fn pr_and_check_caches_merge_into_their_own_files() {
+        const TEST: &str = "github::tests::pr_and_check_caches_merge_into_their_own_files";
+        if !crate::test_support::is_isolated_child(TEST) {
+            let temp = tempfile::tempdir().unwrap();
+            crate::test_support::run_isolated_test(
+                TEST,
+                temp.path(),
+                &[("XDG_CACHE_HOME", temp.path())],
+            );
+            return;
+        }
+        println!("{}", crate::test_support::ISOLATED_TEST_CANARY);
+
+        assert_cache_contract(
+            "pr_status_cache.json",
+            load_pr_cache,
+            save_pr_cache,
+            cached_pr,
+            |number| {
+                serde_json::json!({
+                    "number": number,
+                    "title": "Title",
+                    "state": "OPEN",
+                    "isDraft": false,
+                    "checks": "Success",
+                    "url": null,
+                })
+            },
+        );
+        assert_cache_contract(
+            "check_status_cache.json",
+            load_check_cache,
+            save_check_cache,
+            cached_checks,
+            |passed| serde_json::json!({ "state": { "Pending": { "passed": passed, "total": 3 } } }),
+        );
+    }
+
     #[test]
     fn old_pr_cache_entry_defaults_closing_issues() {
         let pr: PrSummary = serde_json::from_value(serde_json::json!({
