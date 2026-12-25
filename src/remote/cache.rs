@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::config::PaneConfig;
 use crate::remote::git::Snapshot;
 use crate::remote::node::observe::ObservedAgent;
-use crate::remote::protocol::DiffMode;
+use crate::remote::protocol::{DiffMode, WorkspaceIdentity};
 use crate::state::sent::TurnFence;
 
 const RECORD_VERSION: u32 = 1;
@@ -119,15 +119,10 @@ pub struct WorkspaceRecord {
 }
 
 impl WorkspaceRecord {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
-        ws_id: String,
         remote: &str,
-        project_id: String,
+        identity: WorkspaceIdentity,
         project_root: PathBuf,
-        handle: &str,
-        branch: &str,
-        base_sha: String,
         base_label: Option<String>,
         window_name: String,
         local_path: PathBuf,
@@ -135,13 +130,13 @@ impl WorkspaceRecord {
         let now = now();
         Self {
             version: RECORD_VERSION,
-            ws_id,
+            ws_id: identity.ws_id,
             remote: remote.to_string(),
-            project_id,
+            project_id: identity.project_id,
             project_root,
-            handle: handle.to_string(),
-            branch: branch.to_string(),
-            base_sha,
+            handle: identity.handle,
+            branch: identity.branch,
+            base_sha: identity.base_sha,
             base_label,
             window_name,
             window_session: None,
@@ -155,6 +150,16 @@ impl WorkspaceRecord {
             homecoming: None,
             remote_repo: None,
             window_pending: false,
+        }
+    }
+
+    pub fn identity(&self) -> WorkspaceIdentity {
+        WorkspaceIdentity {
+            ws_id: self.ws_id.clone(),
+            project_id: self.project_id.clone(),
+            handle: self.handle.clone(),
+            branch: self.branch.clone(),
+            base_sha: self.base_sha.clone(),
         }
     }
 
@@ -535,13 +540,15 @@ mod tests {
 
     fn record(ws: &str, handle: &str, branch: &str) -> WorkspaceRecord {
         WorkspaceRecord::new(
-            ws.into(),
             "r",
-            "p".into(),
+            WorkspaceIdentity {
+                ws_id: ws.into(),
+                project_id: "p".into(),
+                handle: handle.into(),
+                branch: branch.into(),
+                base_sha: "0".repeat(40),
+            },
             PathBuf::from("/repo"),
-            handle,
-            branch,
-            "0".repeat(40),
             None,
             format!("wm-{handle}"),
             PathBuf::from("/repo__worktrees").join(handle),

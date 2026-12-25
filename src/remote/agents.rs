@@ -616,17 +616,20 @@ mod tests {
     use crate::multiplexer::AgentStatus;
     use crate::remote::cache::ExecutionRecord;
     use crate::remote::node::observe::{ObservedPane, ObservedWorkspace};
+    use crate::remote::protocol::WorkspaceIdentity;
     use std::path::PathBuf;
 
     fn record() -> WorkspaceRecord {
         let mut record = WorkspaceRecord::new(
-            "w1".into(),
             "box",
-            "p".into(),
+            WorkspaceIdentity {
+                ws_id: "w1".into(),
+                project_id: "p".into(),
+                handle: "feat".into(),
+                branch: "feat".into(),
+                base_sha: "0".repeat(40),
+            },
             PathBuf::from("/src/app"),
-            "feat",
-            "feat",
-            "0".repeat(40),
             None,
             "wm-feat".into(),
             PathBuf::from("/src/app__worktrees/feat"),

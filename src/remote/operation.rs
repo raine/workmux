@@ -389,13 +389,15 @@ mod tests {
     #[test]
     fn identity_is_scoped_to_the_reporting_remote() {
         let record = WorkspaceRecord::new(
-            "w123456789abc".into(),
             "trusted",
-            "project".into(),
+            crate::remote::protocol::WorkspaceIdentity {
+                ws_id: "w123456789abc".into(),
+                project_id: "project".into(),
+                handle: "mine".into(),
+                branch: "mine".into(),
+                base_sha: "0".repeat(40),
+            },
             "/laptop/project".into(),
-            "mine",
-            "mine",
-            "0".repeat(40),
             None,
             "wm-mine".into(),
             "/laptop/mine".into(),

@@ -188,13 +188,15 @@ pub fn create(
         None => {
             let (base_sha, base_label) = resolve_base(context, request.branch, request.base)?;
             WorkspaceRecord::new(
-                cache::new_id('w'),
                 &spec.name,
-                cache::project_id_of(&project_root),
+                WorkspaceIdentity {
+                    ws_id: cache::new_id('w'),
+                    project_id: cache::project_id_of(&project_root),
+                    handle: handle.clone(),
+                    branch: request.branch.to_string(),
+                    base_sha,
+                },
                 project_root.clone(),
-                &handle,
-                request.branch,
-                base_sha,
                 Some(base_label),
                 window_name.clone(),
                 context.worktree_base_dir()?.join(&handle),
@@ -208,13 +210,7 @@ pub fn create(
     super::observe::current_on(&node);
     record.save()?;
     let (portable, provisioned) = (|| -> Result<(Portable, ProvisionResponse)> {
-        let identity = WorkspaceIdentity {
-            ws_id: record.ws_id.clone(),
-            project_id: record.project_id.clone(),
-            handle: record.handle.clone(),
-            branch: record.branch.clone(),
-            base_sha: record.base_sha.clone(),
-        };
+        let identity = record.identity();
         let plan = if request.options.run_file_ops {
             plan_files(&context.config_source_dir, &config.remote_files)?
         } else {

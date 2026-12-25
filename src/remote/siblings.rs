@@ -145,13 +145,9 @@ fn adopt_one(
         bail!("{conflict}");
     }
     let mut record = WorkspaceRecord::new(
-        identity.ws_id.clone(),
         remote,
-        identity.project_id.clone(),
+        identity.clone(),
         project_root,
-        &identity.handle,
-        &identity.branch,
-        identity.base_sha.clone(),
         Some(sibling.origin.base_label.clone()),
         window_name,
         context.worktree_base_dir()?.join(&identity.handle),
