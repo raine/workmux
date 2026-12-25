@@ -498,10 +498,11 @@ pub fn render_base_picker(f: &mut Frame, app: &App) {
     };
     let palette = &app.palette;
 
-    let filtered = picker.filtered();
+    let filtered = picker.branches.filtered();
 
     let content_width = picker
         .branches
+        .items
         .iter()
         .map(|b| 2 + b.len())
         .max()
@@ -515,7 +516,7 @@ pub fn render_base_picker(f: &mut Frame, app: &App) {
 
     let mut lines: Vec<Line> = Vec::new();
 
-    lines.push(render_filter_line(&picker.filter, palette));
+    lines.push(render_filter_line(&picker.branches.filter, palette));
 
     lines.push(Line::from(""));
 
@@ -524,11 +525,15 @@ pub fn render_base_picker(f: &mut Frame, app: &App) {
         // Fill remaining slots so height stays fixed
         append_blank_lines(&mut lines, max_visible.saturating_sub(1));
     } else {
-        let (start, end) = scroll_window(picker.cursor, filtered.len(), max_visible);
+        let (start, end) = scroll_window(picker.branches.cursor, filtered.len(), max_visible);
 
         for (fi, &idx) in filtered.iter().enumerate().take(end).skip(start) {
-            let branch = &picker.branches[idx];
-            let cursor = if fi == picker.cursor { "> " } else { "  " };
+            let branch = &picker.branches.items[idx];
+            let cursor = if fi == picker.branches.cursor {
+                "> "
+            } else {
+                "  "
+            };
 
             let is_current = picker.current_base.as_ref().is_some_and(|b| b == branch);
 
@@ -574,13 +579,13 @@ pub fn render_project_picker(f: &mut Frame, app: &App) {
     };
     let palette = &app.palette;
 
-    let filtered = picker.filtered();
+    let filtered = picker.projects.filtered();
 
     let mut lines: Vec<Line> = Vec::new();
 
     // Filter input line (shown when typing)
-    if !picker.filter.is_empty() {
-        lines.push(render_filter_line(&picker.filter, palette));
+    if !picker.projects.filter.is_empty() {
+        lines.push(render_filter_line(&picker.projects.filter, palette));
     }
 
     lines.push(Line::from(""));
@@ -589,8 +594,12 @@ pub fn render_project_picker(f: &mut Frame, app: &App) {
         lines.push(render_empty_state(" No matching projects.", palette));
     } else {
         for (fi, &idx) in filtered.iter().enumerate() {
-            let project = &picker.projects[idx];
-            let cursor = if fi == picker.cursor { "> " } else { "  " };
+            let project = &picker.projects.items[idx];
+            let cursor = if fi == picker.projects.cursor {
+                "> "
+            } else {
+                "  "
+            };
 
             let is_current = picker
                 .current_name
@@ -622,6 +631,7 @@ pub fn render_project_picker(f: &mut Frame, app: &App) {
     let height = lines.len() as u16 + 2;
     let content_width = picker
         .projects
+        .items
         .iter()
         .map(|p| 2 + p.name.len())
         .max()

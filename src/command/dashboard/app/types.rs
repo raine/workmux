@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
+use crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 
 use crate::git::GitStatus;
@@ -159,63 +160,88 @@ pub struct SweepProgress {
     pub handle: String,
 }
 
+/// A list narrowed by typed text, with a cursor over the matching items.
+pub struct FilterList<T> {
+    pub items: Vec<T>,
+    pub cursor: usize,
+    pub filter: String,
+}
+
+impl<T: AsRef<str>> FilterList<T> {
+    pub fn new(items: Vec<T>, cursor: usize) -> Self {
+        Self {
+            items,
+            cursor,
+            filter: String::new(),
+        }
+    }
+
+    /// Return indices into `items` that match the current filter.
+    pub fn filtered(&self) -> Vec<usize> {
+        let lower = self.filter.to_lowercase();
+        self.items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.as_ref().to_lowercase().contains(&lower))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// The item under the cursor, if any item matches the filter.
+    pub fn selected(&self) -> Option<&T> {
+        self.filtered().get(self.cursor).map(|&i| &self.items[i])
+    }
+
+    /// Move the cursor or edit the filter. `j` and `k` always move, so they
+    /// cannot be typed into the filter.
+    pub fn handle_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Char('j') | KeyCode::Down => {
+                if self.cursor + 1 < self.filtered().len() {
+                    self.cursor += 1;
+                }
+            }
+            KeyCode::Char('k') | KeyCode::Up => self.cursor = self.cursor.saturating_sub(1),
+            KeyCode::Backspace => {
+                self.filter.pop();
+                self.cursor = 0;
+            }
+            KeyCode::Char(c) => {
+                self.filter.push(c);
+                self.cursor = 0;
+            }
+            _ => {}
+        }
+    }
+}
+
 /// An entry in the project picker.
 pub struct ProjectEntry {
     pub name: String,
     pub path: PathBuf,
 }
 
-/// State for the project picker modal.
-pub struct ProjectPicker {
-    pub projects: Vec<ProjectEntry>,
-    pub cursor: usize,
-    pub filter: String,
-    pub current_name: Option<String>,
+impl AsRef<str> for ProjectEntry {
+    fn as_ref(&self) -> &str {
+        &self.name
+    }
 }
 
-impl ProjectPicker {
-    /// Return indices into `projects` that match the current filter.
-    pub fn filtered(&self) -> Vec<usize> {
-        if self.filter.is_empty() {
-            return (0..self.projects.len()).collect();
-        }
-        let lower = self.filter.to_lowercase();
-        self.projects
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.name.to_lowercase().contains(&lower))
-            .map(|(i, _)| i)
-            .collect()
-    }
+/// State for the project picker modal.
+pub struct ProjectPicker {
+    pub projects: FilterList<ProjectEntry>,
+    pub current_name: Option<String>,
 }
 
 /// State for the base branch picker modal.
 pub struct BaseBranchPicker {
-    pub branches: Vec<String>,
-    pub cursor: usize,
-    pub filter: String,
+    pub branches: FilterList<String>,
     /// Current base branch of the selected worktree (highlighted in picker)
     pub current_base: Option<String>,
     /// Branch name of the worktree being edited
     pub worktree_branch: String,
     /// Path to the worktree's repo (for running git commands)
     pub repo_path: PathBuf,
-}
-
-impl BaseBranchPicker {
-    /// Return indices into `branches` that match the current filter.
-    pub fn filtered(&self) -> Vec<usize> {
-        if self.filter.is_empty() {
-            return (0..self.branches.len()).collect();
-        }
-        let lower = self.filter.to_lowercase();
-        self.branches
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| b.to_lowercase().contains(&lower))
-            .map(|(i, _)| i)
-            .collect()
-    }
 }
 
 /// Mode for the add-worktree modal.
@@ -727,5 +753,36 @@ mod removal_tests {
         state.filter_snapshot(&mut snapshot);
         assert_eq!(snapshot.len(), 1);
         assert!(!state.contains(&snapshot[0].path));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_list_narrows_moves_and_selects() {
+        let items = ["main", "Feature-a", "feature-b"].map(String::from);
+        let mut list = FilterList::new(items.to_vec(), 0);
+        list.handle_key(KeyCode::Char('k'));
+        assert_eq!(list.selected().unwrap(), "main");
+        for _ in 0..5 {
+            list.handle_key(KeyCode::Char('j'));
+        }
+        assert_eq!(list.selected().unwrap(), "feature-b");
+
+        for c in "FEAT".chars() {
+            list.handle_key(KeyCode::Char(c));
+        }
+        assert_eq!(list.filtered(), [1, 2]);
+        assert_eq!(list.selected().unwrap(), "Feature-a");
+        list.handle_key(KeyCode::Down);
+        assert_eq!(list.selected().unwrap(), "feature-b");
+        list.handle_key(KeyCode::Backspace);
+        assert_eq!((list.filter.as_str(), list.cursor), ("FEA", 0));
+
+        list.handle_key(KeyCode::Char('x'));
+        list.handle_key(KeyCode::Down);
+        assert_eq!((list.selected(), list.cursor), (None, 0));
     }
 }

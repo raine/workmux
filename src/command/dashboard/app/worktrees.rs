@@ -811,44 +811,9 @@ impl App {
             .unwrap_or(0);
 
         self.pending_project_picker = Some(ProjectPicker {
-            projects,
-            cursor: initial_cursor,
-            filter: String::new(),
+            projects: FilterList::new(projects, initial_cursor),
             current_name,
         });
-    }
-
-    /// Move cursor down in project picker.
-    pub fn project_picker_down(&mut self) {
-        if let Some(ref mut picker) = self.pending_project_picker {
-            let filtered = picker.filtered();
-            if !filtered.is_empty() && picker.cursor + 1 < filtered.len() {
-                picker.cursor += 1;
-            }
-        }
-    }
-
-    /// Move cursor up in project picker.
-    pub fn project_picker_up(&mut self) {
-        if let Some(ref mut picker) = self.pending_project_picker {
-            picker.cursor = picker.cursor.saturating_sub(1);
-        }
-    }
-
-    /// Append a character to the project picker filter.
-    pub fn project_picker_filter_append(&mut self, c: char) {
-        if let Some(ref mut picker) = self.pending_project_picker {
-            picker.filter.push(c);
-            picker.cursor = 0;
-        }
-    }
-
-    /// Delete the last character from the project picker filter.
-    pub fn project_picker_filter_delete(&mut self) {
-        if let Some(ref mut picker) = self.pending_project_picker {
-            picker.filter.pop();
-            picker.cursor = 0;
-        }
     }
 
     /// Confirm project picker selection: set override and trigger refetch.
@@ -856,11 +821,9 @@ impl App {
         let Some(picker) = self.pending_project_picker.take() else {
             return;
         };
-        let filtered = picker.filtered();
-        let Some(&idx) = filtered.get(picker.cursor) else {
+        let Some(selected) = picker.projects.selected() else {
             return;
         };
-        let selected = &picker.projects[idx];
 
         self.marked.clear();
         self.worktree_project_override = Some((selected.name.clone(), selected.path.clone()));
@@ -931,49 +894,12 @@ impl App {
             branches.insert(0, pinned);
         }
 
-        let initial_cursor = 0;
-
         self.pending_base_picker = Some(BaseBranchPicker {
-            branches,
-            cursor: initial_cursor,
-            filter: String::new(),
+            branches: FilterList::new(branches, 0),
             current_base,
             worktree_branch,
             repo_path,
         });
-    }
-
-    /// Move cursor down in base branch picker.
-    pub fn base_picker_down(&mut self) {
-        if let Some(ref mut picker) = self.pending_base_picker {
-            let filtered = picker.filtered();
-            if !filtered.is_empty() && picker.cursor + 1 < filtered.len() {
-                picker.cursor += 1;
-            }
-        }
-    }
-
-    /// Move cursor up in base branch picker.
-    pub fn base_picker_up(&mut self) {
-        if let Some(ref mut picker) = self.pending_base_picker {
-            picker.cursor = picker.cursor.saturating_sub(1);
-        }
-    }
-
-    /// Append a character to the base branch picker filter.
-    pub fn base_picker_filter_append(&mut self, c: char) {
-        if let Some(ref mut picker) = self.pending_base_picker {
-            picker.filter.push(c);
-            picker.cursor = 0;
-        }
-    }
-
-    /// Delete the last character from the base branch picker filter.
-    pub fn base_picker_filter_delete(&mut self) {
-        if let Some(ref mut picker) = self.pending_base_picker {
-            picker.filter.pop();
-            picker.cursor = 0;
-        }
     }
 
     /// Confirm base branch picker selection: set the base and trigger refetch.
@@ -981,11 +907,9 @@ impl App {
         let Some(picker) = self.pending_base_picker.take() else {
             return;
         };
-        let filtered = picker.filtered();
-        let Some(&idx) = filtered.get(picker.cursor) else {
+        let Some(new_base) = picker.branches.selected() else {
             return;
         };
-        let new_base = &picker.branches[idx];
 
         if let Err(e) =
             git::set_branch_base_in(&picker.worktree_branch, new_base, Some(&picker.repo_path))
