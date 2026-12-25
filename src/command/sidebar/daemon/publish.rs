@@ -279,7 +279,6 @@ pub(super) fn compute_tick(
     tracker: &mut InactivityTracker,
     last_interrupted: &HashSet<String>,
     status_icons: &crate::config::StatusIcons,
-    heartbeat_due: bool,
 ) -> TickOutput {
     let TickInput {
         mut agents,
@@ -353,7 +352,7 @@ pub(super) fn compute_tick(
     });
 
     // Phase 4: Determine runtime write side effect
-    let runtime_write = if interrupted != *last_interrupted || heartbeat_due {
+    let runtime_write = if interrupted != *last_interrupted {
         Some(crate::state::RuntimeState {
             interrupted_pane_ids: interrupted.clone(),
             updated_ts: now_ts,
@@ -786,7 +785,6 @@ mod tests {
                 tracker,
                 last,
                 &StatusIcons::default(),
-                false,
             );
             // Commit state like the daemon loop does after apply_tick_effects
             *last = output.next_interrupted.clone();

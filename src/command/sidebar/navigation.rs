@@ -41,6 +41,8 @@ fn compute_nav_target(action: &NavAction, current_idx: Option<usize>, len: usize
     })
 }
 
+/// The agent pane navigation moves from: the caller's own pane if it is
+/// listed, else the first listed pane in the caller's window.
 fn current_listed_window_pane<'a>(
     panes: &'a [&str],
     current_pane_id: &'a str,
@@ -56,16 +58,6 @@ fn current_listed_window_pane<'a>(
             .get(*pane_id)
             .is_some_and(|window_id| window_id == current_window_id)
     })
-}
-
-fn navigation_anchor_pane<'a>(
-    panes: &'a [&str],
-    current_pane_id: &'a str,
-    current_window_id: &str,
-    pane_window_ids: &HashMap<String, String>,
-) -> Option<&'a str> {
-    current_listed_window_pane(panes, current_pane_id, current_window_id, pane_window_ids)
-        .or(Some(current_pane_id).filter(|pane_id| panes.contains(pane_id)))
 }
 
 /// What navigation knows about the caller and the published agents.
@@ -112,7 +104,7 @@ pub(super) fn select_target(context: &NavigationContext, action: &NavAction) -> 
         bail!("no matching agents found");
     }
 
-    let current_idx = navigation_anchor_pane(
+    let current_idx = current_listed_window_pane(
         &panes,
         &context.current_pane,
         &context.current_window,
@@ -236,7 +228,7 @@ mod tests {
         ]);
 
         assert_eq!(
-            navigation_anchor_pane(&panes, "%sidebar", "@10", &pane_window_ids),
+            current_listed_window_pane(&panes, "%sidebar", "@10", &pane_window_ids),
             Some("%1")
         );
     }
@@ -250,7 +242,7 @@ mod tests {
         ]);
 
         assert_eq!(
-            navigation_anchor_pane(&panes, "%2", "@10", &pane_window_ids),
+            current_listed_window_pane(&panes, "%2", "@10", &pane_window_ids),
             Some("%2")
         );
     }
@@ -264,7 +256,7 @@ mod tests {
             ("%317".to_string(), "@33".to_string()),
         ]);
 
-        let current_idx = navigation_anchor_pane(&panes, "%sidebar", "@0", &pane_window_ids)
+        let current_idx = current_listed_window_pane(&panes, "%sidebar", "@0", &pane_window_ids)
             .and_then(|pane_id| panes.iter().position(|&pid| pid == pane_id));
 
         assert_eq!(current_idx, Some(0));
@@ -282,7 +274,7 @@ mod tests {
             ("%317".to_string(), "@33".to_string()),
         ]);
 
-        let current_idx = navigation_anchor_pane(&panes, "%0", "@0", &pane_window_ids)
+        let current_idx = current_listed_window_pane(&panes, "%0", "@0", &pane_window_ids)
             .and_then(|pane_id| panes.iter().position(|&pid| pid == pane_id));
 
         assert_eq!(current_idx, Some(0));

@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::config::{
-    AgentIcons, Config, SidebarEnterAction, SidebarGroupBy, SidebarPosition, SidebarWidth,
-    StatusIcons, TemplatesConfig, ThemeConfig, ThemeMode,
+    AgentIcons, Config, SidebarEnterAction, SidebarGroupBy, SidebarPosition, StatusIcons,
+    TemplatesConfig, ThemeConfig, ThemeMode,
 };
 use crate::git::GitStatus;
 use crate::github::{CheckSummary, PrSummary};
@@ -367,9 +367,6 @@ pub struct SidebarApp {
     /// Templates as configured, kept so switching presentation can re-resolve
     /// them without re-reading config from disk.
     template_config: Option<TemplatesConfig>,
-    /// Live sidebar width as last loaded from config. Stored for parity with
-    /// other live keys; tmux pane resize is not driven from here.
-    pub current_width: Option<SidebarWidth>,
     /// Filter mode: show all agents or only those in the host multiplexer session.
     pub filter_mode: SidebarFilterMode,
     pub view_name: Option<String>,
@@ -447,7 +444,6 @@ impl SidebarApp {
                 group_header: DEFAULT_GROUP_HEADER_TEMPLATE.to_string(),
             },
             template_config: None,
-            current_width: None,
             view_name: None,
             filter_mode: SidebarFilterMode::default(),
         }
@@ -474,7 +470,6 @@ impl SidebarApp {
         );
         let (templates, template_error) = parse_templates(&current_templates);
         let agent_icons = ResolvedAgentIcons::from_config(config.sidebar.agent_icons.as_ref());
-        let current_width = config.sidebar.width.clone();
         let horizontal_item_width = config.sidebar.horizontal.item_width();
         let position = super::read_sidebar_position(&host, &config);
 
@@ -533,7 +528,6 @@ impl SidebarApp {
             last_config_version: 0,
             current_templates,
             template_config,
-            current_width,
             view_name: None,
             filter_mode: SidebarFilterMode::default(),
         })
@@ -725,7 +719,6 @@ impl SidebarApp {
         self.apply_theme_config(&cfg.theme);
         self.agent_icons = ResolvedAgentIcons::from_config(cfg.sidebar.agent_icons.as_ref());
         self.horizontal_item_width = cfg.sidebar.horizontal.item_width();
-        self.current_width = cfg.sidebar.width.clone();
         self.dim_stale = cfg.sidebar.dim_stale();
         self.enter_action = cfg.sidebar.enter_action();
         self.configured_group_by = cfg.sidebar.group_by();

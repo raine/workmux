@@ -910,10 +910,9 @@ fn finish_sidebar_updates(instance_id: &str, updates: &[SidebarUpdate<'_>]) -> R
 pub(super) fn create_sidebars_in_all_tabs(
     instance_id: &str,
     position: SidebarPosition,
-    resize_existing: bool,
 ) -> Result<()> {
     let config = sidebar_config(super::session_state::read(instance_id)?)?;
-    update_all_tabs(instance_id, Some((position, &config)), resize_existing)
+    update_all_tabs(instance_id, Some((position, &config)), true)
 }
 
 /// The user's config with the sidebar size stored for this session.

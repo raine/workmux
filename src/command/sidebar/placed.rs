@@ -52,7 +52,7 @@ pub(super) fn on_zellij(
         state.height.clone_from(&height);
     })?;
     ensure_daemon_running(host)?;
-    zellij_panes::create_sidebars_in_all_tabs(instance_id, position, true)
+    zellij_panes::create_sidebars_in_all_tabs(instance_id, position)
 }
 
 pub(super) fn off_zellij(host: &SidebarHost, instance_id: &str) -> Result<()> {

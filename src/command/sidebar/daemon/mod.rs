@@ -375,7 +375,6 @@ pub fn run() -> Result<()> {
                 &mut inactivity_tracker,
                 &last_interrupted,
                 &status_icons,
-                false,
             );
 
             if apply_tick_effects(&output, &store, &backend_name, &instance_id) {

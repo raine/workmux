@@ -128,9 +128,6 @@ pub(crate) fn create_sidebar_in_window(
         (None, Some(target_pane)) => target_pane.to_string(),
         (None, None) => return Ok(()),
     };
-    if target_pane.is_empty() {
-        return Ok(());
-    }
 
     let exe = std::env::current_exe()?;
     let exe_str = exe.to_str().ok_or_else(|| anyhow!("exe path not UTF-8"))?;
