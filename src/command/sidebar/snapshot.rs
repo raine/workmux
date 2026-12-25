@@ -13,16 +13,12 @@ use crate::multiplexer::{AgentPane, AgentStatus};
 
 use super::app::{SidebarFilterMode, SidebarLayoutMode};
 
+/// A branch's summary and the branch it was fetched for, so a worktree that
+/// switched branches does not show the previous branch's summary.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct PrPathEntry {
+pub(crate) struct PathEntry<T> {
     pub branch: String,
-    pub summary: PrSummary,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct CheckPathEntry {
-    pub branch: String,
-    pub summary: CheckSummary,
+    pub summary: T,
 }
 
 /// A complete sidebar state snapshot, pushed from daemon to clients.
@@ -307,8 +303,8 @@ pub(crate) struct SnapshotInputs {
     pub expanded_groups: Vec<String>,
     pub status_icons: StatusIcons,
     pub git_statuses: HashMap<PathBuf, GitStatus>,
-    pub pr_statuses: HashMap<PathBuf, PrPathEntry>,
-    pub check_statuses: HashMap<PathBuf, CheckPathEntry>,
+    pub pr_statuses: HashMap<PathBuf, PathEntry<PrSummary>>,
+    pub check_statuses: HashMap<PathBuf, PathEntry<CheckSummary>>,
     pub sleeping_pane_ids: HashSet<String>,
     pub interrupted_pane_ids: HashSet<String>,
 }
@@ -491,15 +487,15 @@ mod tests {
         }
     }
 
-    fn pr_entry(branch: &str, number: u32) -> PrPathEntry {
-        PrPathEntry {
+    fn pr_entry(branch: &str, number: u32) -> PathEntry<PrSummary> {
+        PathEntry {
             branch: branch.to_string(),
             summary: pr(number),
         }
     }
 
-    fn check_entry(branch: &str) -> CheckPathEntry {
-        CheckPathEntry {
+    fn check_entry(branch: &str) -> PathEntry<CheckSummary> {
+        PathEntry {
             branch: branch.to_string(),
             summary: CheckSummary {
                 state: crate::github::CheckState::Success,
@@ -511,7 +507,7 @@ mod tests {
     fn build(
         agents: Vec<AgentPane>,
         git_statuses: HashMap<PathBuf, GitStatus>,
-        pr_statuses: HashMap<PathBuf, PrPathEntry>,
+        pr_statuses: HashMap<PathBuf, PathEntry<PrSummary>>,
     ) -> SidebarSnapshot {
         build_with_checks(agents, git_statuses, pr_statuses, HashMap::new())
     }
@@ -519,8 +515,8 @@ mod tests {
     fn build_with_checks(
         agents: Vec<AgentPane>,
         git_statuses: HashMap<PathBuf, GitStatus>,
-        pr_statuses: HashMap<PathBuf, PrPathEntry>,
-        check_statuses: HashMap<PathBuf, CheckPathEntry>,
+        pr_statuses: HashMap<PathBuf, PathEntry<PrSummary>>,
+        check_statuses: HashMap<PathBuf, PathEntry<CheckSummary>>,
     ) -> SidebarSnapshot {
         build_snapshot(SnapshotInputs {
             agents,

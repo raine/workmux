@@ -13,12 +13,11 @@ use std::time::{Duration, Instant};
 
 use crate::config::SidebarPosition;
 use crate::git::GitStatus;
+use crate::github::{CheckSummary, PrSummary};
 use crate::state::StateStore;
 
 use super::super::app::{SidebarFilterMode, SidebarLayoutMode};
-use super::super::snapshot::{
-    CheckPathEntry, PrPathEntry, SidebarSnapshot, SnapshotInputs, build_snapshot,
-};
+use super::super::snapshot::{PathEntry, SidebarSnapshot, SnapshotInputs, build_snapshot};
 
 use super::observe::{InactivityTracker, MuxState, shows_live_output};
 use super::workers::git_status_semantically_equal;
@@ -248,8 +247,8 @@ pub(super) struct TickInput {
     pub(super) stale_threshold_secs: u64,
     pub(super) expanded_groups: Vec<String>,
     pub(super) git_statuses: HashMap<PathBuf, GitStatus>,
-    pub(super) pr_statuses: HashMap<PathBuf, PrPathEntry>,
-    pub(super) check_statuses: HashMap<PathBuf, CheckPathEntry>,
+    pub(super) pr_statuses: HashMap<PathBuf, PathEntry<PrSummary>>,
+    pub(super) check_statuses: HashMap<PathBuf, PathEntry<CheckSummary>>,
     pub(super) sleeping_pane_ids: HashSet<String>,
 }
 

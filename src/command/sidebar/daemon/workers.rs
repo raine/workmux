@@ -20,7 +20,7 @@ use crate::config::Config;
 use crate::git::GitStatus;
 use crate::github::{CheckSummary, PrSummary};
 
-use super::super::snapshot::{CheckPathEntry, PrPathEntry};
+use super::super::snapshot::PathEntry;
 
 /// Shared git status cache, updated by a background worker thread.
 type GitCache = Arc<Mutex<HashMap<PathBuf, GitStatus>>>;
@@ -558,10 +558,10 @@ pub(super) struct GithubWorkerPath {
     pub(super) branch: String,
 }
 
-type PrPathCache = Arc<Mutex<HashMap<PathBuf, PrPathEntry>>>;
-type PrRepoCache = Arc<Mutex<HashMap<PathBuf, HashMap<String, PrSummary>>>>;
-type CheckPathCache = Arc<Mutex<HashMap<PathBuf, CheckPathEntry>>>;
-type CheckRepoCache = Arc<Mutex<HashMap<PathBuf, HashMap<String, CheckSummary>>>>;
+/// Summaries by worktree path, as the daemon loop reads them.
+type PathCache<T> = Arc<Mutex<HashMap<PathBuf, PathEntry<T>>>>;
+/// Summaries by repository, then branch.
+type RepoSummaries<T> = HashMap<PathBuf, HashMap<String, T>>;
 
 const GITHUB_FETCH_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -593,7 +593,7 @@ fn group_github_branches(
     grouped
 }
 
-fn clear_pr_path_cache(path_cache: &PrPathCache) -> bool {
+fn clear_path_cache<T>(path_cache: &PathCache<T>) -> bool {
     if let Ok(mut cache) = path_cache.lock() {
         let changed = !cache.is_empty();
         cache.clear();
@@ -603,36 +603,26 @@ fn clear_pr_path_cache(path_cache: &PrPathCache) -> bool {
     }
 }
 
-fn clear_check_path_cache(path_cache: &CheckPathCache) -> bool {
-    if let Ok(mut cache) = path_cache.lock() {
-        let changed = !cache.is_empty();
-        cache.clear();
-        changed
-    } else {
-        false
-    }
-}
-
-fn publish_pr_path_cache(
+fn publish_path_cache<T: Clone + PartialEq>(
     entries: &[GithubWorkerPath],
     repo_keys: &HashMap<PathBuf, PathBuf>,
-    repo_cache: &HashMap<PathBuf, HashMap<String, PrSummary>>,
-    path_cache: &PrPathCache,
+    repo_cache: &RepoSummaries<T>,
+    path_cache: &PathCache<T>,
     dirty_flag: &Arc<AtomicBool>,
     wake_tx: &std::sync::mpsc::SyncSender<()>,
 ) {
     let mut next = HashMap::new();
     for entry in entries {
         if let Some(repo_root) = repo_keys.get(&entry.path)
-            && let Some(pr) = repo_cache
+            && let Some(summary) = repo_cache
                 .get(repo_root)
-                .and_then(|prs| prs.get(&entry.branch))
+                .and_then(|summaries| summaries.get(&entry.branch))
         {
             next.insert(
                 entry.path.clone(),
-                PrPathEntry {
+                PathEntry {
                     branch: entry.branch.clone(),
-                    summary: pr.clone(),
+                    summary: summary.clone(),
                 },
             );
         }
@@ -653,43 +643,14 @@ fn publish_pr_path_cache(
     }
 }
 
-fn publish_check_path_cache(
-    entries: &[GithubWorkerPath],
-    repo_keys: &HashMap<PathBuf, PathBuf>,
-    repo_cache: &HashMap<PathBuf, HashMap<String, CheckSummary>>,
-    path_cache: &CheckPathCache,
-    dirty_flag: &Arc<AtomicBool>,
-    wake_tx: &std::sync::mpsc::SyncSender<()>,
-) {
-    let mut next = HashMap::new();
-    for entry in entries {
-        if let Some(repo_root) = repo_keys.get(&entry.path)
-            && let Some(checks) = repo_cache
-                .get(repo_root)
-                .and_then(|checks| checks.get(&entry.branch))
-        {
-            next.insert(
-                entry.path.clone(),
-                CheckPathEntry {
-                    branch: entry.branch.clone(),
-                    summary: checks.clone(),
-                },
-            );
-        }
-    }
-    let changed = if let Ok(mut cache) = path_cache.lock() {
-        if *cache == next {
-            false
+/// Replace each fetched repository's summaries, dropping one left with none.
+fn store_fetched<T: Clone>(cache: &mut RepoSummaries<T>, fetched: &RepoSummaries<T>) {
+    for (repo_root, summaries) in fetched {
+        if summaries.is_empty() {
+            cache.remove(repo_root);
         } else {
-            *cache = next;
-            true
+            cache.insert(repo_root.clone(), summaries.clone());
         }
-    } else {
-        false
-    };
-    if changed {
-        dirty_flag.store(true, Ordering::Relaxed);
-        let _ = wake_tx.try_send(());
     }
 }
 
@@ -720,16 +681,16 @@ pub(super) fn spawn_github_worker(
     dirty_flag: Arc<AtomicBool>,
     wake_tx: std::sync::mpsc::SyncSender<()>,
 ) -> (
-    PrPathCache,
-    CheckPathCache,
+    PathCache<PrSummary>,
+    PathCache<CheckSummary>,
     std::sync::mpsc::Sender<Vec<GithubWorkerPath>>,
 ) {
-    let path_cache: PrPathCache = Arc::new(Mutex::new(HashMap::new()));
+    let path_cache: PathCache<PrSummary> = Arc::new(Mutex::new(HashMap::new()));
     let path_cache_clone = path_cache.clone();
-    let check_path_cache: CheckPathCache = Arc::new(Mutex::new(HashMap::new()));
+    let check_path_cache: PathCache<CheckSummary> = Arc::new(Mutex::new(HashMap::new()));
     let check_path_cache_clone = check_path_cache.clone();
-    let repo_cache: PrRepoCache = Arc::new(Mutex::new(crate::github::load_pr_cache()));
-    let check_repo_cache: CheckRepoCache = Arc::new(Mutex::new(crate::github::load_check_cache()));
+    let repo_cache = Arc::new(Mutex::new(crate::github::load_pr_cache()));
+    let check_repo_cache = Arc::new(Mutex::new(crate::github::load_check_cache()));
     let (tx, rx) = std::sync::mpsc::channel::<Vec<GithubWorkerPath>>();
 
     thread::spawn(move || {
@@ -754,8 +715,8 @@ pub(super) fn spawn_github_worker(
 
             if active_entries.is_empty() {
                 if paths_changed
-                    && (clear_pr_path_cache(&path_cache_clone)
-                        | clear_check_path_cache(&check_path_cache_clone))
+                    && (clear_path_cache(&path_cache_clone)
+                        | clear_path_cache(&check_path_cache_clone))
                 {
                     dirty_flag.store(true, Ordering::Relaxed);
                     let _ = wake_tx.try_send(());
@@ -782,12 +743,8 @@ pub(super) fn spawn_github_worker(
                         repo_keys.insert(entry.path.clone(), repo_key);
                     }
                 }
-                let snapshot = repo_cache
-                    .lock()
-                    .ok()
-                    .map(|c| c.clone())
-                    .unwrap_or_default();
-                publish_pr_path_cache(
+                let snapshot = snapshot_status_cache(true, &repo_cache);
+                publish_path_cache(
                     &active_entries,
                     &repo_keys,
                     &snapshot,
@@ -795,12 +752,8 @@ pub(super) fn spawn_github_worker(
                     &dirty_flag,
                     &wake_tx,
                 );
-                let check_snapshot = check_repo_cache
-                    .lock()
-                    .ok()
-                    .map(|cache| cache.clone())
-                    .unwrap_or_default();
-                publish_check_path_cache(
+                let check_snapshot = snapshot_status_cache(true, &check_repo_cache);
+                publish_path_cache(
                     &active_entries,
                     &repo_keys,
                     &check_snapshot,
@@ -831,16 +784,8 @@ pub(super) fn spawn_github_worker(
                 )
                 .collect();
             let outcomes = crate::github::list_branch_summaries_batch(requests);
-            let previous_prs = repo_cache
-                .lock()
-                .ok()
-                .map(|cache| cache.clone())
-                .unwrap_or_default();
-            let previous_checks = check_repo_cache
-                .lock()
-                .ok()
-                .map(|cache| cache.clone())
-                .unwrap_or_default();
+            let previous_prs = snapshot_status_cache(true, &repo_cache);
+            let previous_checks = snapshot_status_cache(true, &check_repo_cache);
             let mut fetched_prs = HashMap::new();
             let mut fetched_checks = HashMap::new();
             for (repo_key, outcome) in outcomes {
@@ -855,15 +800,9 @@ pub(super) fn spawn_github_worker(
             if !fetched_prs.is_empty()
                 && let Ok(mut cache) = repo_cache.lock()
             {
-                for (repo_root, prs) in &fetched_prs {
-                    if prs.is_empty() {
-                        cache.remove(repo_root);
-                    } else {
-                        cache.insert(repo_root.clone(), prs.clone());
-                    }
-                }
+                store_fetched(&mut cache, &fetched_prs);
                 crate::github::save_pr_cache(&fetched_prs);
-                publish_pr_path_cache(
+                publish_path_cache(
                     &active_entries,
                     &repo_keys,
                     &cache,
@@ -875,15 +814,9 @@ pub(super) fn spawn_github_worker(
             if !fetched_checks.is_empty()
                 && let Ok(mut cache) = check_repo_cache.lock()
             {
-                for (repo_root, checks) in &fetched_checks {
-                    if checks.is_empty() {
-                        cache.remove(repo_root);
-                    } else {
-                        cache.insert(repo_root.clone(), checks.clone());
-                    }
-                }
+                store_fetched(&mut cache, &fetched_checks);
                 crate::github::save_check_cache(&fetched_checks);
-                publish_check_path_cache(
+                publish_path_cache(
                     &active_entries,
                     &repo_keys,
                     &cache,
@@ -2752,14 +2685,14 @@ mod tests {
     }
 
     #[test]
-    fn clear_pr_path_cache_only_reports_content_changes() {
-        let cache: PrPathCache = Arc::new(Mutex::new(HashMap::new()));
+    fn clear_path_cache_only_reports_content_changes() {
+        let cache: PathCache<PrSummary> = Arc::new(Mutex::new(HashMap::new()));
 
-        assert!(!clear_pr_path_cache(&cache));
+        assert!(!clear_path_cache(&cache));
 
         cache.lock().unwrap().insert(
             PathBuf::from("/repo"),
-            PrPathEntry {
+            PathEntry {
                 branch: "feature".to_string(),
                 summary: PrSummary {
                     number: 123,
@@ -2774,13 +2707,13 @@ mod tests {
             },
         );
 
-        assert!(clear_pr_path_cache(&cache));
+        assert!(clear_path_cache(&cache));
         assert!(cache.lock().unwrap().is_empty());
-        assert!(!clear_pr_path_cache(&cache));
+        assert!(!clear_path_cache(&cache));
     }
 
     #[test]
-    fn pr_path_cache_records_branch() {
+    fn path_cache_records_branch() {
         let path = PathBuf::from("/repo");
         let repo_root = PathBuf::from("/repo");
         let summary = PrSummary {
@@ -2800,11 +2733,11 @@ mod tests {
         let repo_keys = HashMap::from([(path.clone(), repo_root.clone())]);
         let repo_cache =
             HashMap::from([(repo_root, HashMap::from([("feature".to_string(), summary)]))]);
-        let path_cache: PrPathCache = Arc::new(Mutex::new(HashMap::new()));
+        let path_cache: PathCache<PrSummary> = Arc::new(Mutex::new(HashMap::new()));
         let dirty_flag = Arc::new(AtomicBool::new(false));
         let (wake_tx, _wake_rx) = std::sync::mpsc::sync_channel(1);
 
-        publish_pr_path_cache(
+        publish_path_cache(
             &entries,
             &repo_keys,
             &repo_cache,
