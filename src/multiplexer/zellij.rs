@@ -725,16 +725,6 @@ impl ZellijBackend {
         }
     }
 
-    /// Get tab ID by tab name (for future use)
-    #[allow(dead_code)]
-    fn get_tab_id_by_name(&self, name: &str) -> Result<Option<u32>> {
-        let tabs = self.list_tabs()?;
-        Ok(tabs
-            .into_iter()
-            .find(|t| t.name == name)
-            .map(|t| t.tab_id()))
-    }
-
     fn find_tab_by_name(&self, full_name: &str) -> Result<TabInfo> {
         self.list_tabs()?
             .into_iter()

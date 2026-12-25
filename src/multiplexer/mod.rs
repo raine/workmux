@@ -976,7 +976,6 @@ pub trait Multiplexer: Send + Sync {
     ///
     /// Returns None if not running inside the multiplexer.
     /// For tmux, this is the session name. For WezTerm, this is the workspace name.
-    #[allow(dead_code)] // Reserved for future multi-session features
     fn current_session(&self) -> Option<String> {
         None // Default: can't determine
     }
@@ -995,15 +994,6 @@ pub trait Multiplexer: Send + Sync {
         _live_panes: &std::collections::HashMap<String, LivePaneInfo>,
     ) -> Option<String> {
         self.client_session()
-    }
-
-    /// Get all window names across ALL sessions/workspaces.
-    ///
-    /// Default implementation returns same as get_all_window_names() (single session).
-    /// WezTerm overrides this to return windows from all workspaces.
-    #[allow(dead_code)] // Reserved for future multi-session features
-    fn get_all_window_names_all_sessions(&self) -> Result<HashSet<String>> {
-        self.get_all_window_names()
     }
 
     // === State Reconciliation ===

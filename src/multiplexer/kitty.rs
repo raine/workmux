@@ -35,8 +35,6 @@ struct KittyWindow {
     cwd: String,
     pid: u32,
     is_focused: bool,
-    #[allow(dead_code)]
-    is_active: bool,
     #[serde(default)]
     foreground_processes: Vec<KittyProcess>,
 }
@@ -46,8 +44,6 @@ struct KittyWindow {
 struct KittyTab {
     id: u64,
     title: String,
-    is_active: bool,
-    #[allow(dead_code)]
     is_focused: bool,
     windows: Vec<KittyWindow>,
 }
@@ -68,8 +64,6 @@ struct FlatPane {
     tab_title: String,
     window_id: u64,
     is_focused: bool,
-    #[allow(dead_code)]
-    is_tab_active: bool,
     cwd: PathBuf,
     pid: u32,
     title: String,
@@ -154,7 +148,6 @@ impl KittyBackend {
                         tab_title: tab.title.clone(),
                         window_id: win.id,
                         is_focused: win.is_focused && tab.is_focused && os_win.is_focused,
-                        is_tab_active: tab.is_active,
                         cwd: PathBuf::from(&win.cwd),
                         pid: win.pid,
                         title: win.title,
@@ -220,7 +213,6 @@ impl KittyBackend {
     }
 
     /// Set the tab title for a window.
-    #[allow(dead_code)]
     fn set_tab_title(&self, window_id: &str, title: &str) -> Result<()> {
         self.kitten_cmd()
             .args(&[
@@ -413,15 +405,7 @@ impl Multiplexer for KittyBackend {
 
         // Persistently set the tab title. The --tab-title flag on launch gets
         // overridden by kitty's dynamic title updates, but set-tab-title locks it.
-        let _ = self
-            .kitten_cmd()
-            .args(&[
-                "set-tab-title",
-                "--match",
-                &format!("id:{}", window_id),
-                &full_name,
-            ])
-            .run();
+        let _ = self.set_tab_title(&window_id, &full_name);
 
         Ok(window_id)
     }
@@ -689,13 +673,6 @@ impl Multiplexer for KittyBackend {
         // Use OS window ID as a pseudo-session identifier
         self.current_os_window_id()
             .map(|id| format!("os-window-{}", id))
-    }
-
-    fn get_all_window_names_all_sessions(&self) -> Result<HashSet<String>> {
-        // Return all tab titles across all OS windows
-        let panes = self.list_panes()?;
-        let names: HashSet<String> = panes.iter().map(|p| p.tab_title.clone()).collect();
-        Ok(names)
     }
 
     // === State Reconciliation ===

@@ -1286,15 +1286,6 @@ impl Multiplexer for RexBackend {
         }))
     }
 
-    fn get_all_window_names_all_sessions(&self) -> Result<HashSet<String>> {
-        Ok(self
-            .snapshot()?
-            .panes
-            .iter()
-            .map(|p| p.window.clone())
-            .collect())
-    }
-
     fn get_all_live_pane_info(&self) -> Result<HashMap<String, LivePaneInfo>> {
         Ok(self.snapshot()?.live_panes())
     }

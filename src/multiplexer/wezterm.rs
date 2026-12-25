@@ -19,10 +19,6 @@ use super::util;
 /// WezTerm pane information from `wezterm cli list --format json`
 #[derive(Debug, Deserialize)]
 struct WezTermPane {
-    // The following fields are required for JSON deserialization from `wezterm cli list`
-    // but are not used after parsing. The allow(dead_code) suppresses false positives.
-    #[allow(dead_code)]
-    window_id: u64,
     tab_id: u64,
     pane_id: u64,
     workspace: String,
@@ -32,15 +28,8 @@ struct WezTermPane {
     tab_title: String,
     /// Working directory in format "file://hostname/path"
     cwd: String,
-    #[allow(dead_code)]
     tty_name: Option<String>,
     is_active: bool,
-    #[allow(dead_code)]
-    is_zoomed: bool,
-    #[allow(dead_code)]
-    cursor_x: u64,
-    #[allow(dead_code)]
-    cursor_y: u64,
 }
 
 impl WezTermPane {
@@ -715,14 +704,6 @@ impl Multiplexer for WezTermBackend {
         }
     }
 
-    fn get_all_window_names_all_sessions(&self) -> Result<HashSet<String>> {
-        // `wezterm cli list` returns ALL panes across ALL workspaces.
-        // Just collect unique tab_titles.
-        let panes = self.list_panes()?;
-        let names: HashSet<String> = panes.iter().map(|p| p.tab_title.clone()).collect();
-        Ok(names)
-    }
-
     fn get_all_live_pane_info(&self) -> Result<HashMap<String, LivePaneInfo>> {
         Ok(util::live_pane_map(
             self.list_panes()?
@@ -790,7 +771,6 @@ mod tests {
     #[test]
     fn test_cwd_path_parsing() {
         let pane = WezTermPane {
-            window_id: 0,
             tab_id: 0,
             pane_id: 0,
             workspace: "default".to_string(),
@@ -799,9 +779,6 @@ mod tests {
             cwd: "file://hostname/home/user/project".to_string(),
             tty_name: None,
             is_active: true,
-            is_zoomed: false,
-            cursor_x: 0,
-            cursor_y: 0,
         };
 
         assert_eq!(pane.cwd_path(), PathBuf::from("/home/user/project"));
@@ -810,7 +787,6 @@ mod tests {
     #[test]
     fn test_cwd_path_parsing_empty_hostname() {
         let pane = WezTermPane {
-            window_id: 0,
             tab_id: 0,
             pane_id: 0,
             workspace: "default".to_string(),
@@ -819,9 +795,6 @@ mod tests {
             cwd: "file:///home/user/project".to_string(),
             tty_name: None,
             is_active: true,
-            is_zoomed: false,
-            cursor_x: 0,
-            cursor_y: 0,
         };
 
         assert_eq!(pane.cwd_path(), PathBuf::from("/home/user/project"));
