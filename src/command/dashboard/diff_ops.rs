@@ -401,10 +401,7 @@ impl DiffOps for App {
         if let ViewMode::Diff(ref diff) = self.view_mode
             && diff.remote.is_some()
         {
-            self.status_message = Some((
-                "Patch mode needs a local worktree".to_string(),
-                std::time::Instant::now(),
-            ));
+            self.set_status_message("Patch mode needs a local worktree");
             return;
         }
         // Check if we are in WIP diff view (patch mode not supported for branch diffs)

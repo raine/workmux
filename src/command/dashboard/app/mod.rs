@@ -355,6 +355,11 @@ impl App {
         Ok(app)
     }
 
+    /// Show `message` in the footer until it expires.
+    pub(crate) fn set_status_message(&mut self, message: impl Into<String>) {
+        self.status_message = Some((message.into(), std::time::Instant::now()));
+    }
+
     pub fn refresh(&mut self) {
         self.refresh_with_snapshot(None);
     }

@@ -334,10 +334,7 @@ impl App {
                 true
             }
             Err(err) => {
-                self.status_message = Some((
-                    format!("open {}: {err:#}", remote.handle),
-                    std::time::Instant::now(),
-                ));
+                self.set_status_message(format!("open {}: {err:#}", remote.handle));
                 false
             }
         }
@@ -345,12 +342,9 @@ impl App {
 
     /// Tell the user a pane action does not reach a detached remote agent.
     pub(crate) fn report_detached(&mut self, remote: &RemoteAgent) {
-        self.status_message = Some((
-            format!(
-                "{} is not attached here; Enter opens it",
-                crate::remote::agents::label(&remote.handle, &remote.at.remote)
-            ),
-            std::time::Instant::now(),
+        self.set_status_message(format!(
+            "{} is not attached here; Enter opens it",
+            crate::remote::agents::label(&remote.handle, &remote.at.remote)
         ));
     }
 
@@ -668,23 +662,14 @@ impl App {
             Some(ref pr) if pr.url.is_some() => {
                 let url = make_url(pr.url.as_ref().unwrap());
                 if let Err(e) = open_url(&url) {
-                    self.status_message = Some((
-                        format!("Failed to open browser: {e}"),
-                        std::time::Instant::now(),
-                    ));
+                    self.set_status_message(format!("Failed to open browser: {e}"));
                 }
             }
             Some(_) => {
-                self.status_message = Some((
-                    "PR URL not available yet".to_string(),
-                    std::time::Instant::now(),
-                ));
+                self.set_status_message("PR URL not available yet");
             }
             None => {
-                self.status_message = Some((
-                    "No PR found for selected item".to_string(),
-                    std::time::Instant::now(),
-                ));
+                self.set_status_message("No PR found for selected item");
             }
         }
     }
@@ -708,7 +693,7 @@ impl App {
             Err(e) if chasm => format!("Failed to open browser: {e}. {url}"),
             Err(e) => format!("Failed to open browser: {e}. Guide: {url}"),
         };
-        self.status_message = Some((message, std::time::Instant::now()));
+        self.set_status_message(message);
     }
 
     /// Count this session toward the remote servers tip's view limit the
@@ -730,12 +715,9 @@ impl App {
         }
         self.show_remote_tip = false;
         crate::tips::dismiss_remote_tip();
-        self.status_message = Some((
-            format!(
-                "Remote servers tip hidden. Guide: {}",
-                crate::tips::REMOTE_GUIDE_URL
-            ),
-            std::time::Instant::now(),
+        self.set_status_message(format!(
+            "Remote servers tip hidden. Guide: {}",
+            crate::tips::REMOTE_GUIDE_URL
         ));
     }
 }

@@ -78,10 +78,7 @@ fn list_branches_for_status(app: &mut App, repo_path: &Path) -> Option<Vec<Strin
     match git::list_local_branches_in(Some(repo_path)) {
         Ok(branches) => Some(branches),
         Err(_) => {
-            app.status_message = Some((
-                "Failed to list branches".to_string(),
-                std::time::Instant::now(),
-            ));
+            app.set_status_message("Failed to list branches");
             None
         }
     }
@@ -420,10 +417,7 @@ impl App {
         match target {
             Ok(target) => self.marked.push(target),
             Err(error) => {
-                self.status_message = Some((
-                    format!("Cannot select {}: {error:#}", wt.handle),
-                    std::time::Instant::now(),
-                ))
+                self.set_status_message(format!("Cannot select {}: {error:#}", wt.handle))
             }
         }
     }
@@ -534,10 +528,7 @@ impl App {
             .iter()
             .any(|target| self.removals.contains(&target.path))
         {
-            self.status_message = Some((
-                "Removal already in progress".into(),
-                std::time::Instant::now(),
-            ));
+            self.set_status_message("Removal already in progress");
             return;
         }
         let total = targets.len();
@@ -583,20 +574,14 @@ impl App {
         self.removals.finish(&path, removed);
         match result {
             Ok(result) if result.cleanup_scheduled => {
-                self.status_message = Some((
-                    format!("Removal scheduled for '{handle}'"),
-                    std::time::Instant::now(),
-                ));
+                self.set_status_message(format!("Removal scheduled for '{handle}'"));
             }
             Ok(_) => {
                 self.all_worktrees.retain(|wt| wt.path != path);
                 self.apply_worktree_filters();
             }
             Err(error) => {
-                self.status_message = Some((
-                    format!("Failed to remove '{handle}': {error}"),
-                    std::time::Instant::now(),
-                ));
+                self.set_status_message(format!("Failed to remove '{handle}': {error}"));
             }
         }
         self.trigger_worktree_refetch();
@@ -1016,10 +1001,7 @@ impl App {
         if let Err(e) =
             git::set_branch_base_in(&picker.worktree_branch, new_base, Some(&picker.repo_path))
         {
-            self.status_message = Some((
-                format!("Failed to set base: {}", e),
-                std::time::Instant::now(),
-            ));
+            self.set_status_message(format!("Failed to set base: {}", e));
             return;
         }
 
@@ -1039,12 +1021,9 @@ impl App {
             status.base_branch = new_base_owned.clone();
         }
 
-        self.status_message = Some((
-            format!(
-                "Base for '{}' set to '{}'",
-                picker.worktree_branch, new_base
-            ),
-            std::time::Instant::now(),
+        self.set_status_message(format!(
+            "Base for '{}' set to '{}'",
+            picker.worktree_branch, new_base
         ));
 
         self.trigger_worktree_refetch();
@@ -1078,10 +1057,7 @@ impl App {
                 }
             }
             Err(e) => {
-                self.status_message = Some((
-                    format!("Failed to open worktree: {e:#}"),
-                    std::time::Instant::now(),
-                ));
+                self.set_status_message(format!("Failed to open worktree: {e:#}"));
             }
         }
     }
@@ -1126,10 +1102,7 @@ impl App {
     /// Open the add-worktree modal with unified picker (branches pre-fetched).
     pub fn show_add_worktree(&mut self) {
         let Some(repo_path) = self.worktree_repo_path() else {
-            self.status_message = Some((
-                "No project context available".to_string(),
-                std::time::Instant::now(),
-            ));
+            self.set_status_message("No project context available");
             return;
         };
 
@@ -1430,10 +1403,7 @@ impl App {
             self.event_tx.clone(),
         );
 
-        self.status_message = Some((
-            format!("Checking out PR #{}...", pr_number),
-            std::time::Instant::now(),
-        ));
+        self.set_status_message(format!("Checking out PR #{}...", pr_number));
     }
 
     /// Execute worktree creation in a background thread.
@@ -1451,27 +1421,18 @@ impl App {
             self.event_tx.clone(),
         );
 
-        self.status_message = Some((
-            format!("Creating worktree '{}'...", status_name),
-            std::time::Instant::now(),
-        ));
+        self.set_status_message(format!("Creating worktree '{}'...", status_name));
     }
 
     /// Handle the result of a background add-worktree operation.
     pub fn handle_add_worktree_result(&mut self, result: Result<String, String>) {
         match result {
             Ok(branch) => {
-                self.status_message = Some((
-                    format!("Created worktree '{}'", branch),
-                    std::time::Instant::now(),
-                ));
+                self.set_status_message(format!("Created worktree '{}'", branch));
                 self.trigger_worktree_refetch();
             }
             Err(e) => {
-                self.status_message = Some((
-                    format!("Failed to create worktree: {}", e),
-                    std::time::Instant::now(),
-                ));
+                self.set_status_message(format!("Failed to create worktree: {}", e));
             }
         }
     }

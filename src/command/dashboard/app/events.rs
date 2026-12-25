@@ -116,19 +116,17 @@ impl App {
                         if count == 1 { "" } else { "s" }
                     ),
                 };
-                self.status_message = Some((message, std::time::Instant::now()));
+                self.set_status_message(message);
                 self.trigger_worktree_refetch();
             }
             AppEvent::SweepComplete(result) => {
                 self.sweep_progress = None;
                 match result {
                     Ok(outcome) => {
-                        self.status_message =
-                            Some((sweep_complete_message(outcome), std::time::Instant::now()));
+                        self.set_status_message(sweep_complete_message(outcome));
                     }
                     Err(e) => {
-                        self.status_message =
-                            Some((format!("Sweep failed: {e}"), std::time::Instant::now()));
+                        self.set_status_message(format!("Sweep failed: {e}"));
                     }
                 }
                 self.trigger_worktree_refetch();
