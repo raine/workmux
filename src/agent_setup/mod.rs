@@ -257,92 +257,36 @@ pub fn check_all_for_setup() -> Vec<AgentCheck> {
 
 fn check_all_with_opencode_check(check_opencode: fn() -> Result<StatusCheck>) -> Vec<AgentCheck> {
     let mut results = Vec::new();
+    let mut push = |agent, reason, check: Result<StatusCheck>| {
+        results.push(AgentCheck {
+            agent,
+            reason,
+            status: check.unwrap_or_else(|e| StatusCheck::Error(e.to_string())),
+        });
+    };
 
     if let Some(reason) = claude::detect() {
-        let status = match claude::check() {
-            Ok(s) => s,
-            Err(e) => StatusCheck::Error(e.to_string()),
-        };
-        results.push(AgentCheck {
-            agent: Agent::Claude,
-            reason,
-            status,
-        });
+        push(Agent::Claude, reason, claude::check());
     }
-
     if let Some(reason) = antigravity::detect() {
-        let status = match antigravity::check() {
-            Ok(s) => s,
-            Err(e) => StatusCheck::Error(e.to_string()),
-        };
-        results.push(AgentCheck {
-            agent: Agent::Antigravity,
-            reason,
-            status,
-        });
+        push(Agent::Antigravity, reason, antigravity::check());
     }
-
     if let Some(reason) = codex::detect() {
-        let status = match codex::check() {
-            Ok(s) => s,
-            Err(e) => StatusCheck::Error(e.to_string()),
-        };
-        results.push(AgentCheck {
-            agent: Agent::Codex,
-            reason,
-            status,
-        });
+        push(Agent::Codex, reason, codex::check());
     }
-
     if let Some(reason) = copilot::detect() {
-        let status = match copilot::check() {
-            Ok(s) => s,
-            Err(e) => StatusCheck::Error(e.to_string()),
-        };
-        results.push(AgentCheck {
-            agent: Agent::Copilot,
-            reason,
-            status,
-        });
+        push(Agent::Copilot, reason, copilot::check());
     }
-
     if let Some(reason) = gemini::detect() {
-        let status = match gemini::check() {
-            Ok(s) => s,
-            Err(e) => StatusCheck::Error(e.to_string()),
-        };
-        results.push(AgentCheck {
-            agent: Agent::Gemini,
-            reason,
-            status,
-        });
+        push(Agent::Gemini, reason, gemini::check());
     }
-
     if let Some(reason) = grok::detect() {
-        let status = match grok::check() {
-            Ok(s) => s,
-            Err(e) => StatusCheck::Error(e.to_string()),
-        };
-        results.push(AgentCheck {
-            agent: Agent::Grok,
-            reason,
-            status,
-        });
+        push(Agent::Grok, reason, grok::check());
     }
-
     let pi_detected = pi::detect();
     if let Some(reason) = pi_detected {
-        let status = match pi::check() {
-            Ok(s) => s,
-            Err(e) => StatusCheck::Error(e.to_string()),
-        };
-        results.push(AgentCheck {
-            agent: Agent::Pi,
-            reason,
-            status,
-        });
+        push(Agent::Pi, reason, pi::check());
     }
-
     if let Some(reason) = omp::detect()
         && !(pi_detected.is_some()
             && same_install_target(
@@ -350,27 +294,10 @@ fn check_all_with_opencode_check(check_opencode: fn() -> Result<StatusCheck>) ->
                 omp::extension_path().as_deref(),
             ))
     {
-        let status = match omp::check() {
-            Ok(s) => s,
-            Err(e) => StatusCheck::Error(e.to_string()),
-        };
-        results.push(AgentCheck {
-            agent: Agent::Omp,
-            reason,
-            status,
-        });
+        push(Agent::Omp, reason, omp::check());
     }
-
     if let Some(reason) = opencode::detect() {
-        let status = match check_opencode() {
-            Ok(s) => s,
-            Err(e) => StatusCheck::Error(e.to_string()),
-        };
-        results.push(AgentCheck {
-            agent: Agent::OpenCode,
-            reason,
-            status,
-        });
+        push(Agent::OpenCode, reason, check_opencode());
     }
 
     results
