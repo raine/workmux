@@ -838,7 +838,7 @@ impl ZellijBackend {
                     .iter()
                     .filter(|pane| pane.is_plugin && pane.tab_id == Some(tab.tab_id))
                     .filter_map(|pane| pane.plugin_url.as_deref())
-                    .filter(|url| matches!(*url, "tab-bar" | "status-bar"))
+                    .filter(|url| matches!(*url, "tab-bar" | "status-bar" | "compact-bar"))
                     .map(str::to_owned)
                     .collect(),
                 panes: panes

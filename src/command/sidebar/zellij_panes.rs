@@ -205,20 +205,32 @@ fn sidebar_size(config: &Config, position: SidebarPosition, extent: u16) -> KdlV
     KdlValue::Integer(layout_size.into())
 }
 
+/// Name of the built-in bar a dumped plugin node runs, which is also its default alias.
+///
+/// Up to 0.45 every bar is its own plugin. From 0.46 they are all `zellij:bars`,
+/// told apart by a `role` that defaults to the tab bar.
+fn ui_bar_name(plugin: &KdlNode) -> Option<&str> {
+    let location = plugin.get("location").and_then(KdlValue::as_string)?;
+    if location == "zellij:bars" {
+        return Some(
+            plugin
+                .children()
+                .and_then(|config| config.get("role"))
+                .and_then(|role| role.get(0))
+                .and_then(KdlValue::as_string)
+                .unwrap_or("tab-bar"),
+        );
+    }
+    let name = location.strip_prefix("zellij:").unwrap_or(location);
+    matches!(name, "tab-bar" | "status-bar" | "compact-bar").then_some(name)
+}
+
 fn is_zellij_ui_pane(node: &KdlNode) -> bool {
     node.children().is_some_and(|children| {
-        children.nodes().iter().any(|child| {
-            child.name().value() == "plugin"
-                && child
-                    .get("location")
-                    .and_then(KdlValue::as_string)
-                    .is_some_and(|location| {
-                        matches!(
-                            location,
-                            "zellij:tab-bar" | "zellij:status-bar" | "tab-bar" | "status-bar"
-                        )
-                    })
-        })
+        children
+            .nodes()
+            .iter()
+            .any(|child| child.name().value() == "plugin" && ui_bar_name(child).is_some())
     })
 }
 
@@ -560,14 +572,20 @@ fn layout_for_tab(
                 .children_mut()
                 .as_mut()
                 .and_then(|c| c.get_mut("plugin"))
-                && let Some(alias) = plugin
-                    .get("location")
-                    .and_then(KdlValue::as_string)
-                    .and_then(|location| location.strip_prefix("zellij:"))
+                && let Some(alias) = ui_bar_name(plugin)
                     .filter(|alias| retained.ui_plugin_aliases.contains(*alias))
                     .map(str::to_owned)
             {
                 property(plugin, "location", alias);
+                // The alias supplies the role.
+                if let Some(config) = plugin.children_mut() {
+                    config
+                        .nodes_mut()
+                        .retain(|option| option.name().value() != "role");
+                    if config.nodes().is_empty() {
+                        *plugin.children_mut() = None;
+                    }
+                }
             }
             swap_children.nodes_mut().push(node.clone());
             replacement_children.nodes_mut().push(node);
@@ -1099,6 +1117,92 @@ mod tests {
             "{output}"
         );
         assert!(!output.contains("zellij:"), "{output}");
+    }
+
+    /// Lay out a tab with a tab bar, two panes and a second bar, as dumped by Zellij.
+    fn layout_between_bars(tab_bar: &str, second_bar: &str, aliases: &[&str]) -> Vec<KdlNode> {
+        let dumped = format!(
+            r#"
+            layout {{
+                tab {{
+                    pane size=1 borderless=true {{ {tab_bar}; }}
+                    pane split_direction="vertical" {{ pane; pane; }}
+                    pane size=1 borderless=true {{ {second_bar}; }}
+                }}
+            }}
+        "#
+        );
+        let output = layout_with_sidebar(
+            &dumped,
+            0,
+            SidebarPosition::Left,
+            KdlValue::Integer(24),
+            "/tmp/workmux",
+            "/tmp",
+            &RetainedContent {
+                ui_plugin_aliases: aliases.iter().map(|alias| alias.to_string()).collect(),
+                ..retained_content()
+            },
+        )
+        .unwrap();
+        let document = KdlDocument::parse_v1(&output).unwrap();
+        let layout = document.get("layout").unwrap().children().unwrap();
+        let swap = layout.get("swap_tiled_layout").unwrap().children().unwrap();
+        for tab in [layout.get("tab").unwrap(), swap.get("tab").unwrap()] {
+            let panes = tab.children().unwrap().nodes();
+            assert_eq!(
+                panes.len(),
+                3,
+                "bars must stay beside the content: {output}"
+            );
+            assert!(is_zellij_ui_pane(&panes[0]), "{output}");
+            assert!(!is_zellij_ui_pane(&panes[1]), "{output}");
+            assert!(is_zellij_ui_pane(&panes[2]), "{output}");
+        }
+        let panes = layout.get("tab").unwrap().children().unwrap().nodes();
+        [&panes[0], &panes[2]]
+            .map(|pane| pane.children().unwrap().get("plugin").unwrap().clone())
+            .to_vec()
+    }
+
+    #[test]
+    fn keeps_every_dumped_bar_form_outside_the_content() {
+        let role = |role: &str| format!(r#"plugin location="zellij:bars" {{ role "{role}"; }}"#);
+        for second in ["status-bar", "compact-bar"] {
+            for (tab_bar, second_bar) in [
+                (
+                    r#"plugin location="zellij:tab-bar""#.to_string(),
+                    format!(r#"plugin location="zellij:{second}""#),
+                ),
+                (role("tab-bar"), role(second)),
+            ] {
+                let bars = layout_between_bars(&tab_bar, &second_bar, &["tab-bar", second]);
+                for (bar, alias) in bars.iter().zip(["tab-bar", second]) {
+                    assert_eq!(
+                        bar.get("location").and_then(KdlValue::as_string),
+                        Some(alias)
+                    );
+                    assert!(bar.children().is_none(), "{bar}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bars_without_an_alias_keep_their_dumped_role() {
+        let bars = layout_between_bars(
+            r#"plugin location="zellij:bars""#,
+            r#"plugin location="zellij:bars" { role "status-bar"; }"#,
+            &[],
+        );
+        for bar in &bars {
+            assert_eq!(
+                bar.get("location").and_then(KdlValue::as_string),
+                Some("zellij:bars")
+            );
+        }
+        assert_eq!(ui_bar_name(&bars[0]), Some("tab-bar"));
+        assert_eq!(ui_bar_name(&bars[1]), Some("status-bar"));
     }
 
     #[test]
