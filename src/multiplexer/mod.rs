@@ -1,7 +1,7 @@
 //! Multiplexer abstraction layer for terminal multiplexer backends.
 //!
 //! This module provides a trait-based abstraction that allows workmux to work
-//! with different terminal multiplexers (tmux, WezTerm) interchangeably.
+//! with different terminal multiplexers interchangeably.
 
 pub mod agent;
 pub mod conversation;
@@ -180,7 +180,8 @@ pub trait Multiplexer: Send + Sync {
         ))
     }
 
-    /// Get the current pane ID from environment (TMUX_PANE or WEZTERM_PANE)
+    /// Get the current pane ID from the variable the backend sets in its panes
+    /// (for example TMUX_PANE)
     fn current_pane_id(&self) -> Option<String>;
 
     /// Query the active pane ID directly from the multiplexer.
@@ -208,12 +209,12 @@ pub trait Multiplexer: Send + Sync {
 
     /// Create a new session with the given parameters.
     /// Returns the initial pane ID of the new session.
-    /// For backends that don't support sessions (e.g., WezTerm), this may create a workspace.
+    /// Backends without session support return an error.
     fn create_session(&self, params: CreateSessionParams) -> Result<String>;
 
     /// Create a new window within an existing session.
     /// Returns the pane ID of the new window's initial pane.
-    /// Only supported by backends with session support (tmux).
+    /// Only supported by backends with session support.
     fn create_window_in_session(&self, params: CreateWindowInSessionParams) -> Result<String> {
         let _ = params;
         Err(anyhow!(
@@ -274,8 +275,7 @@ pub trait Multiplexer: Send + Sync {
     }
 
     /// Switch to a session by prefix and name.
-    /// For tmux, this switches the client to the session.
-    /// For WezTerm, this may switch to a workspace.
+    /// Backends without session support return an error.
     fn switch_to_session(&self, prefix: &str, name: &str) -> Result<()>;
 
     /// Check if a session exists by its full name.
@@ -304,7 +304,7 @@ pub trait Multiplexer: Send + Sync {
     /// Rename a window from its full name to a new full name.
     ///
     /// Default implementation returns an error. Backends that support
-    /// rename (tmux) override this.
+    /// renaming override this.
     fn rename_window(&self, old_full_name: &str, new_full_name: &str) -> Result<()> {
         let _ = (old_full_name, new_full_name);
         Err(anyhow!(
@@ -324,7 +324,7 @@ pub trait Multiplexer: Send + Sync {
     /// Rename a session from its full name to a new full name.
     ///
     /// Default implementation returns an error. Backends that support
-    /// rename (tmux) override this.
+    /// renaming override this.
     fn rename_session(&self, old_full_name: &str, new_full_name: &str) -> Result<()> {
         let _ = (old_full_name, new_full_name);
         Err(anyhow!(
@@ -508,7 +508,7 @@ pub trait Multiplexer: Send + Sync {
     fn select_pane(&self, pane_id: &str) -> Result<()>;
 
     /// Zoom (fullscreen) a pane by ID.
-    /// Only supported by tmux. Other backends silently ignore this.
+    /// The default ignores the request, for backends that cannot zoom.
     fn zoom_pane(&self, _pane_id: &str) -> Result<()> {
         Ok(())
     }
@@ -1009,7 +1009,7 @@ pub trait Multiplexer: Send + Sync {
     /// of the same backend are running (e.g., multiple tmux servers).
     ///
     /// For tmux: socket path or "default" for standard socket
-    /// For WezTerm: mux domain ID or workspace name
+    /// For WezTerm: unix socket path or "default"
     fn instance_id(&self) -> String;
 
     /// Resolve the backend instance identifier without a fallback identity.

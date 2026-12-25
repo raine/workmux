@@ -479,9 +479,9 @@ static PROFILES: &[&dyn AgentProfile] = &[
 
 /// Check if a command matches a known agent profile.
 ///
-/// Returns true for commands whose executable stem matches a built-in agent
-/// (claude, gemini, codex, opencode). Used for auto-detecting agent panes
-/// without requiring the `<agent>` placeholder.
+/// Returns true for commands whose executable stem matches the name of a
+/// profile in `PROFILES`. Used for auto-detecting agent panes without requiring
+/// the `<agent>` placeholder.
 pub fn is_known_agent(command: &str) -> bool {
     let stem = extract_executable_stem(command);
     PROFILES.iter().any(|p| p.name() == stem)

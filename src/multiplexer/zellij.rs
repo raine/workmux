@@ -1277,7 +1277,7 @@ impl Multiplexer for ZellijBackend {
                 .run()
                 .context("Failed to close zellij tab by ID")?;
         } else {
-            // Fallback to old method if tab not found
+            // The tab has no known ID, so close it by name
             warn!("Tab '{}' not found, using fallback close method", full_name);
             self.command()
                 .args(&["action", "go-to-tab-name", full_name])
@@ -1340,7 +1340,7 @@ impl Multiplexer for ZellijBackend {
                 .run()
                 .context("Failed to select zellij tab by ID")?;
         } else {
-            // Fallback to old method
+            // The tab has no known ID, so select it by name
             warn!(
                 "Tab '{}' not found, using fallback select method",
                 full_name
@@ -1647,9 +1647,6 @@ impl Multiplexer for ZellijBackend {
     }
 
     // === Pane Setup ===
-
-    // Use default implementation from trait - no need for Zellij-specific workarounds
-    // now that pane targeting is reliable with --pane-id (zellij PR #4691)
 
     /// Split a pane in Zellij.
     ///

@@ -1,6 +1,6 @@
 //! Backend-agnostic utility functions for multiplexer operations.
 //!
-//! These helpers are shared between tmux, WezTerm, and any future backends.
+//! These helpers are shared between the multiplexer backends.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -153,11 +153,6 @@ pub fn run_detached_sh_c(script: &str) -> Result<()> {
         .map_err(Into::into)
 }
 
-/// Resolve a pane's command: handle `<agent>` placeholder, auto-detect known
-/// agents, and adjust for prompt injection.
-///
-/// Returns the final command to send to the pane, or None if no command should be sent.
-/// This consolidates the duplicated command resolution logic from both backends' setup_panes.
 /// Result of resolving a pane command.
 pub struct ResolvedCommand {
     /// The command string to send to the pane.
@@ -217,6 +212,10 @@ impl ResolvedCommand {
     }
 }
 
+/// Resolve a pane's command: handle `<agent>` placeholder, auto-detect known
+/// agents, and adjust for prompt injection.
+///
+/// Returns the final command to send to the pane, or None if no command should be sent.
 pub fn resolve_pane_command_with_config(
     pane_command: Option<&str>,
     run_commands: bool,

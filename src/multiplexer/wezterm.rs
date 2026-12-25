@@ -624,12 +624,9 @@ impl Multiplexer for WezTermBackend {
 
     // === Status ===
 
-    fn set_status(&self, pane_id: &str, icon: &str, _auto_clear_on_focus: bool) -> Result<()> {
-        // For WezTerm, we could update the tab title to include the icon.
-        // However, agent state is now managed by StateStore, so this is just UI feedback.
-        // For now, we just log the status change - tab title remains stable.
-        // Future: could update tab title to show icon like "🔄 wm-feature"
-        let _ = (pane_id, icon); // Acknowledge parameters
+    fn set_status(&self, _pane_id: &str, _icon: &str, _auto_clear_on_focus: bool) -> Result<()> {
+        // Agent state lives in the StateStore. The tab title holds the window
+        // name used for lookups, so it does not show the status.
         Ok(())
     }
 
