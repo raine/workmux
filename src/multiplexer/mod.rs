@@ -838,18 +838,15 @@ pub trait Multiplexer: Send + Sync {
                                 )
                             }
                             crate::config::SandboxBackend::Lima => {
-                                let vm_name = options.lima_vm_name.ok_or_else(|| {
+                                // The supervisor resolves the VM name itself. A missing
+                                // name means the VM was never booted.
+                                options.lima_vm_name.ok_or_else(|| {
                                     anyhow!(
                                         "Lima VM name missing despite sandbox wrap request. \
                                          This is a bug in workmux."
                                     )
                                 })?;
-                                crate::sandbox::wrap_for_lima(
-                                    &command_to_wrap,
-                                    config,
-                                    vm_name,
-                                    working_dir,
-                                )
+                                crate::sandbox::wrap_for_lima(&command_to_wrap, working_dir)
                             }
                         };
 

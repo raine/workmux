@@ -299,3 +299,20 @@ pub fn ensure_vm_running(config: &Config, worktree_path: &Path) -> Result<String
     info!(vm_name = %vm_name, "Lima VM ready");
     Ok(vm_name)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_running_status_counts_as_running() {
+        for (status, running) in [("Running", true), ("Stopped", false)] {
+            let info = LimaInstanceInfo {
+                name: "test-vm".to_string(),
+                status: status.to_string(),
+                dir: None,
+            };
+            assert_eq!(info.is_running(), running, "{status}");
+        }
+    }
+}
