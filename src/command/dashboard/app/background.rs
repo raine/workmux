@@ -10,6 +10,25 @@ use crate::git;
 use super::App;
 use super::types::AppEvent;
 
+/// Holds a fetch's in-progress flag, clearing it on drop so that a fetch that
+/// panics does not block later ones.
+pub(super) struct FetchGuard(Arc<AtomicBool>);
+
+impl FetchGuard {
+    /// Claim `flag`, or `None` while another fetch holds it.
+    pub(super) fn claim(flag: &Arc<AtomicBool>) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .ok()
+            .map(|_| Self(flag.clone()))
+    }
+}
+
+impl Drop for FetchGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Group branches by repository identity while retaining a checkout for gh.
 fn group_pr_requests<'a>(
     requests: impl IntoIterator<Item = (&'a PathBuf, &'a PathBuf, &'a str)>,
@@ -32,16 +51,11 @@ impl App {
     /// Spawn a background thread to fetch git status for all agent worktrees
     pub(super) fn spawn_git_status_fetch(&self) {
         // Skip if a fetch is already in progress (prevents thread pile-up)
-        if self
-            .is_git_fetching
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
+        let Some(guard) = FetchGuard::claim(&self.is_git_fetching) else {
             return;
-        }
+        };
 
         let tx = self.event_tx.clone();
-        let is_fetching = self.is_git_fetching.clone();
         let main_branch = self.config.main_branch.clone();
         // Include both agent paths and worktree paths so the worktree view gets git status too
         let mut paths: Vec<PathBuf> = self
@@ -57,14 +71,7 @@ impl App {
         }
 
         std::thread::spawn(move || {
-            // Reset flag when thread completes (even on panic)
-            struct ResetFlag(Arc<AtomicBool>);
-            impl Drop for ResetFlag {
-                fn drop(&mut self) {
-                    self.0.store(false, Ordering::SeqCst);
-                }
-            }
-            let _reset = ResetFlag(is_fetching);
+            let _guard = guard;
 
             for path in paths {
                 let status = git::get_git_status(&path, main_branch.as_deref());
@@ -77,13 +84,9 @@ impl App {
     /// Returns true if a fetch was started, false if one is already in progress.
     pub(super) fn spawn_pr_status_fetch(&self) -> bool {
         // Skip if already fetching
-        if self
-            .is_pr_fetching
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
+        let Some(guard) = FetchGuard::claim(&self.is_pr_fetching) else {
             return false;
-        }
+        };
 
         // Use unfiltered snapshots so filtering cannot omit branches from a fetch.
         let worktree_requests = self
@@ -98,7 +101,6 @@ impl App {
         let repo_branches = group_pr_requests(worktree_requests.chain(agent_requests));
 
         if repo_branches.is_empty() {
-            self.is_pr_fetching.store(false, Ordering::SeqCst);
             // Return false so the caller doesn't reset the timer — no fetch
             // was actually started, and we want to retry once git statuses
             // or worktree data arrive.
@@ -106,7 +108,6 @@ impl App {
         }
 
         let tx = self.event_tx.clone();
-        let is_fetching = self.is_pr_fetching.clone();
 
         let priority_path = self
             .worktree_project_override
@@ -115,13 +116,7 @@ impl App {
             .or_else(|| self.current_worktree.clone());
 
         std::thread::spawn(move || {
-            struct ResetFlag(Arc<AtomicBool>);
-            impl Drop for ResetFlag {
-                fn drop(&mut self) {
-                    self.0.store(false, Ordering::SeqCst);
-                }
-            }
-            let _reset = ResetFlag(is_fetching);
+            let _guard = guard;
 
             let priority_repo = priority_path
                 .as_deref()
@@ -175,6 +170,17 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fetch_flag_is_held_until_its_guard_drops() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let guard = FetchGuard::claim(&flag).unwrap();
+        assert!(FetchGuard::claim(&flag).is_none());
+        // A refused claim must not release the running fetch's flag.
+        assert!(flag.load(Ordering::SeqCst));
+        drop(guard);
+        assert!(FetchGuard::claim(&flag).is_some());
+    }
 
     #[test]
     fn requests_use_stable_keys_and_checkout_paths_without_main_rows() {

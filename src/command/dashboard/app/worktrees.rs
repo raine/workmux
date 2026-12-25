@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -15,6 +14,7 @@ use crate::workflow;
 use super::super::agent;
 use super::super::sort::WorktreeSortMode;
 use super::App;
+use super::background::FetchGuard;
 use super::types::*;
 
 fn merge_worktree_prs(
@@ -246,16 +246,11 @@ impl App {
 
     /// Spawn background thread to fetch worktree list
     pub(super) fn spawn_worktree_fetch(&self) {
-        if self
-            .is_worktree_fetching
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
+        let Some(guard) = FetchGuard::claim(&self.is_worktree_fetching) else {
             return;
-        }
+        };
 
         let tx = self.event_tx.clone();
-        let is_fetching = self.is_worktree_fetching.clone();
         let config = self.config.clone();
         let mux = self.mux.clone();
         let repo_override = self
@@ -264,13 +259,7 @@ impl App {
             .map(|(_, p)| p.clone());
 
         std::thread::spawn(move || {
-            struct ResetFlag(Arc<AtomicBool>);
-            impl Drop for ResetFlag {
-                fn drop(&mut self) {
-                    self.0.store(false, Ordering::SeqCst);
-                }
-            }
-            let _reset = ResetFlag(is_fetching);
+            let _guard = guard;
 
             if let Ok(worktrees) =
                 workflow::list_in(&config, mux.as_ref(), &[], repo_override.as_deref())
