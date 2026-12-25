@@ -84,6 +84,15 @@ pub struct PrSummary {
     pub closing_issues: Vec<ClosingIssue>,
 }
 
+impl PrSummary {
+    fn check_summary(&self) -> Option<CheckSummary> {
+        self.checks.clone().map(|state| CheckSummary {
+            state,
+            meta: self.check_meta.clone(),
+        })
+    }
+}
+
 /// Metadata about PR checks (timing, names) separate from aggregated state
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct CheckMeta {
@@ -578,27 +587,40 @@ struct PrBatchItem {
     closing_issues: Vec<RawClosingIssue>,
 }
 
+impl PrBatchItem {
+    /// The head branch name and the summary of its PR.
+    fn into_entry(self) -> (String, PrSummary) {
+        let (checks, check_meta) = aggregate_checks(&self.status_check_rollup);
+        (
+            self.head_ref_name,
+            PrSummary {
+                number: self.number,
+                title: self.title,
+                state: self.state,
+                is_draft: self.is_draft,
+                checks,
+                check_meta,
+                url: Some(self.url),
+                closing_issues: self.closing_issues.into_iter().map(Into::into).collect(),
+            },
+        )
+    }
+}
+
 /// Fetch all PRs for the repository containing `repo_root`.
 pub fn list_prs_in(repo_root: Option<&Path>) -> Result<HashMap<String, PrSummary>> {
     let args = ["pr", "list", "--state", "all", "--limit", "200"];
-    let output = run_pr_list(repo_root, &args, PR_LIST_FIELDS_WITH_CHECKS);
-
-    let output = match output {
-        Ok(out) if out.status.success() => out,
-        Ok(out) => {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            debug!(stderr = %stderr, "github:pr list batch with checks failed, retrying without checks");
-            match run_pr_list(repo_root, &args, PR_LIST_FIELDS) {
-                Ok(retry) => retry,
-                Err(e) => return Err(e).context("Failed to execute gh command"),
+    let output =
+        match run_pr_list_with_fallback(&[PR_LIST_FIELDS_WITH_CHECKS, PR_LIST_FIELDS], |fields| {
+            run_pr_list(repo_root, &args, fields)
+        }) {
+            Ok(output) => output,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                debug!("github:gh CLI not found, skipping PR lookup");
+                return Ok(HashMap::new());
             }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            debug!("github:gh CLI not found, skipping PR lookup");
-            return Ok(HashMap::new());
-        }
-        Err(e) => return Err(e).context("Failed to execute gh command"),
-    };
+            Err(e) => return Err(e).context("Failed to execute gh command"),
+        };
 
     if !output.status.success() {
         debug!("github:pr list batch failed, treating as no PRs found");
@@ -610,26 +632,7 @@ pub fn list_prs_in(repo_root: Option<&Path>) -> Result<HashMap<String, PrSummary
     let prs: Vec<PrBatchItem> =
         serde_json::from_str(&json_str).context("Failed to parse gh JSON output")?;
 
-    let pr_map = prs
-        .into_iter()
-        .map(|pr| {
-            (pr.head_ref_name, {
-                let (checks, check_meta) = aggregate_checks(&pr.status_check_rollup);
-                PrSummary {
-                    number: pr.number,
-                    title: pr.title,
-                    state: pr.state,
-                    is_draft: pr.is_draft,
-                    checks,
-                    check_meta,
-                    url: Some(pr.url),
-                    closing_issues: Vec::new(),
-                }
-            })
-        })
-        .collect();
-
-    Ok(pr_map)
+    Ok(prs.into_iter().map(PrBatchItem::into_entry).collect())
 }
 
 /// Fetch GitHub state for specific branches using a single GraphQL query.
@@ -649,10 +652,7 @@ pub fn list_branch_summaries(
             list_prs_for_branches_rest(repo_root, branches).map(|prs| {
                 prs.into_iter()
                     .map(|(branch, pr)| {
-                        let checks = pr.checks.clone().map(|state| CheckSummary {
-                            state,
-                            meta: pr.check_meta.clone(),
-                        });
+                        let checks = pr.check_summary();
                         (
                             branch,
                             BranchSummary {
@@ -1206,12 +1206,7 @@ fn parse_branch_summary_values(
         .and_then(|commit| summarize_checks(&check_items_for_commit(&commit)));
     let checks = pr
         .as_ref()
-        .and_then(|pr| {
-            pr.checks.clone().map(|state| CheckSummary {
-                state,
-                meta: pr.check_meta.clone(),
-            })
-        })
+        .and_then(PrSummary::check_summary)
         .or(branch_checks);
     Ok(BranchSummary { pr, checks })
 }
@@ -1290,20 +1285,8 @@ fn list_prs_for_branches_rest(
         };
 
         if let Some(pr) = prs.into_iter().next() {
-            let (checks, check_meta) = aggregate_checks(&pr.status_check_rollup);
-            map.insert(
-                pr.head_ref_name,
-                PrSummary {
-                    number: pr.number,
-                    title: pr.title,
-                    state: pr.state,
-                    is_draft: pr.is_draft,
-                    checks,
-                    check_meta,
-                    url: Some(pr.url),
-                    closing_issues: pr.closing_issues.into_iter().map(Into::into).collect(),
-                },
-            );
+            let (branch, summary) = pr.into_entry();
+            map.insert(branch, summary);
         }
     }
 
