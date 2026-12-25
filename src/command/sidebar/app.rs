@@ -231,7 +231,6 @@ pub(super) struct HostIdentity {
     pub pane_id: String,
 }
 
-/// Lightweight sidebar app state. No preview, git, PR, diff, or input mode.
 /// One rendered entry of a vertical sidebar list.
 ///
 /// Headers are presentation only: they are never selected, never counted by
@@ -279,8 +278,8 @@ pub struct SidebarApp {
     pub group_by: Option<SidebarGroupBy>,
     /// Grouping the config asks for, which the runtime toggle restores.
     pub configured_group_by: Option<SidebarGroupBy>,
-    /// Groups whose stale agents are currently shown. Shared through tmux, so
-    /// every sidebar pane expands and collapses together.
+    /// Groups whose stale agents are currently shown. Shared through
+    /// the sidebar store, so every sidebar pane expands and collapses together.
     pub expanded_groups: std::collections::HashSet<String>,
     /// Pane IDs the daemon judged stale, so clients and the published pane
     /// list fold the same agents.
@@ -1000,8 +999,8 @@ impl SidebarApp {
         self.publish_expanded_groups();
     }
 
-    /// Persist the expanded set to tmux and rebuild immediately, so the pane
-    /// that was clicked responds before the next snapshot arrives.
+    /// Publish the expanded set to every sidebar and rebuild immediately, so
+    /// the pane that was clicked responds before the next snapshot arrives.
     fn publish_expanded_groups(&mut self) {
         let mut labels: Vec<&str> = self.expanded_groups.iter().map(String::as_str).collect();
         labels.sort_unstable();

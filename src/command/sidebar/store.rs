@@ -335,7 +335,8 @@ impl SidebarStore {
         }
     }
 
-    /// Drop what the daemon published, when it exits.
+    /// Drop the daemon's runtime state, when it exits. On tmux this also unsets
+    /// the sidebar scope and wakes sleeping agents.
     pub(super) fn clear_runtime(&self) {
         match self {
             Self::TmuxOptions(tmux) => {

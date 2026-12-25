@@ -481,12 +481,11 @@ fn sidebar_layout_size_for_status(
 
 /// Rebalance the window layout after a sidebar pane was added.
 ///
-/// After `split-window -hbf`, the root is an HSplit with 2 children:
-/// `{sidebar_leaf, content_tree}`. The sidebar stole width only from
-/// the first pane it was split from, leaving the rest of the content
-/// tree lopsided. This function scales the content subtree to fill
-/// the remaining space proportionally, then applies the fixed layout
-/// atomically via `select-layout`.
+/// A full-size split makes the sidebar a direct child of the root split: an
+/// HSplit for a left sidebar, a VSplit for a top one. The other children, one
+/// or more, are content, which the split can leave lopsided. This function
+/// gives the sidebar `content_size` cells, scales the content proportionally
+/// to fill the rest, then applies the layout atomically via `select-layout`.
 pub(crate) fn reflow_after_sidebar_add(
     tmux: &TmuxHost,
     window_id: &str,
@@ -689,7 +688,7 @@ fn prune_pane(node: LayoutNode, target: u32) -> Option<LayoutNode> {
 /// Reads the current live layout, prunes the sidebar node from the tree,
 /// and scales the remaining content to fill the full window width. This
 /// preserves whatever pane arrangement the user created while the sidebar
-/// was open, unlike the old save/restore approach which used a stale snapshot.
+/// was open.
 pub(crate) fn layout_after_sidebar_remove(
     tmux: &TmuxHost,
     window_id: &str,

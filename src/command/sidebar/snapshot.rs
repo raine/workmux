@@ -55,8 +55,8 @@ pub struct SidebarSnapshot {
     /// grouping the daemon sorted by rather than re-deriving it from config.
     #[serde(default)]
     pub group_by: Option<SidebarGroupBy>,
-    /// Group labels whose stale agents the user expanded. Shared through tmux
-    /// so every sidebar pane shows the same thing.
+    /// Group labels whose stale agents the user expanded. Shared through
+    /// the sidebar store so every sidebar pane shows the same thing.
     #[serde(default)]
     pub expanded_groups: Vec<String>,
     /// Pane IDs the daemon judged stale. Published so clients, the pane list

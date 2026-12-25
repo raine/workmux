@@ -49,7 +49,9 @@ const SIDEBAR_GLOBAL_OPTIONS: &[&str] = &[
 /// Global option holding the sidebar scope.
 pub(super) const SCOPE_OPTION: &str = "@workmux_sidebar_scope";
 
-/// Window option holding the view a window's sidebar shows.
+/// Window option holding the view a window's sidebar shows. It shares its name
+/// with the global `SCOPE_OPTION`; tmux keeps the two values apart, and code
+/// must always read each at its own level.
 pub(super) const VIEW_OPTION: &str = "@workmux_sidebar_scope";
 
 /// Active sidebar scope on this tmux server.
@@ -175,7 +177,6 @@ fn set_sidebar_position(tmux: &TmuxHost, position: SidebarPosition) {
     let _ = tmux.host().store().set_position(position);
 }
 
-/// Read the synced sidebar width from tmux global option, falling back to settings.
 fn extent_option(position: SidebarPosition) -> &'static str {
     match position {
         SidebarPosition::Left => "@workmux_sidebar_width",
