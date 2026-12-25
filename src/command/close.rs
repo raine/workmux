@@ -266,11 +266,8 @@ fn current_remote_window() -> Option<crate::remote::cache::WorkspaceRecord> {
         return None;
     }
     let mux = create_backend(detect_backend());
-    let key = crate::state::PaneKey {
-        backend: mux.name().to_string(),
-        instance: mux.instance_id(),
-        pane_id: mux.current_pane_id().or_else(|| mux.active_pane_id())?,
-    };
+    let pane_id = mux.current_pane_id().or_else(|| mux.active_pane_id())?;
+    let key = crate::state::PaneKey::for_pane(mux.as_ref(), &pane_id);
     let at = crate::state::StateStore::new()
         .ok()?
         .get_agent(&key)

@@ -9,6 +9,7 @@ use std::path::PathBuf;
 pub(crate) const FILENAME_ENCODE_SET: &AsciiSet =
     &CONTROLS.add(b'/').add(b'\\').add(b':').add(b'%');
 
+use crate::multiplexer::Multiplexer;
 use crate::multiplexer::types::{AgentPane, AgentStatus, RemoteAgent, RemoteRef};
 
 /// Composite pane identifier for unique state file naming.
@@ -32,6 +33,15 @@ pub struct PaneKey {
 }
 
 impl PaneKey {
+    /// Key of the pane `pane_id` in the multiplexer instance `mux` talks to.
+    pub fn for_pane(mux: &dyn Multiplexer, pane_id: &str) -> Self {
+        Self {
+            backend: mux.name().to_string(),
+            instance: mux.instance_id(),
+            pane_id: pane_id.to_string(),
+        }
+    }
+
     /// Generate filename for this pane's state file.
     ///
     /// Format: `{backend}__{instance}__{pane_id}.json`

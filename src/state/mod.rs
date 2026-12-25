@@ -23,9 +23,10 @@ pub(crate) use store::{AgentStateCache, AgentStateSource, ResurrectionAgentState
 pub use types::{AgentState, GlobalSettings, LastDoneCycleState, PaneKey, RuntimeState};
 
 /// How a state write changes the agent's latest user prompt.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum PromptUpdate {
     /// Preserve the stored prompt.
+    #[default]
     Keep,
     /// Replace the stored prompt.
     Set(String),
@@ -90,13 +91,15 @@ pub fn persist_agent_update(
     persist_agent_snapshot(
         mux,
         pane_id,
-        status,
-        title_override,
-        agent_session_id,
-        prompt,
-        true,
-        None,
-        owner,
+        SnapshotUpdate {
+            status,
+            title_override,
+            agent_session_id,
+            prompt,
+            preserve_existing: true,
+            remote: None,
+            owner,
+        },
     )
 }
 
@@ -112,13 +115,13 @@ pub fn persist_remote_update(
     persist_agent_snapshot(
         mux,
         pane_id,
-        status,
-        None,
-        None,
-        prompt,
-        true,
-        Some(update),
-        None,
+        SnapshotUpdate {
+            status,
+            prompt,
+            preserve_existing: true,
+            remote: Some(update),
+            ..Default::default()
+        },
     );
 }
 
@@ -127,13 +130,11 @@ pub fn persist_remote_registration(mux: &dyn Multiplexer, pane_id: &str, update:
     persist_agent_snapshot(
         mux,
         pane_id,
-        None,
-        None,
-        None,
-        PromptUpdate::Keep,
-        false,
-        Some(update),
-        None,
+        SnapshotUpdate {
+            preserve_existing: false,
+            remote: Some(update),
+            ..Default::default()
+        },
     );
 }
 
@@ -152,13 +153,13 @@ pub fn persist_agent_registration(
     persist_agent_snapshot(
         mux,
         pane_id,
-        None,
-        None,
-        agent_session_id,
-        prompt,
-        false,
-        None,
-        owner,
+        SnapshotUpdate {
+            agent_session_id,
+            prompt,
+            preserve_existing: false,
+            owner,
+            ..Default::default()
+        },
     );
 }
 
@@ -177,11 +178,7 @@ pub fn clear_agent_status(mux: &dyn Multiplexer, pane_id: &str, clear_prompt: bo
     let Ok(store) = StateStore::new() else {
         return;
     };
-    let pane_key = PaneKey {
-        backend: mux.name().to_string(),
-        instance: mux.instance_id(),
-        pane_id: pane_id.to_string(),
-    };
+    let pane_key = PaneKey::for_pane(mux, pane_id);
     if let Err(error) = store.clear_agent_status(&pane_key, clear_prompt) {
         warn!(%error, "failed to persist cleared agent status");
     }
@@ -203,11 +200,7 @@ fn same_incarnation(state: &AgentState, live_pid: u32, boot_id: Option<&str>) ->
 /// The stored record for `pane_id`, which may have been left by an earlier
 /// process or server in a recycled tmux pane: see [`is_current_record`].
 pub fn stored_agent(mux: &dyn Multiplexer, pane_id: &str) -> Option<AgentState> {
-    let pane_key = PaneKey {
-        backend: mux.name().to_string(),
-        instance: mux.instance_id(),
-        pane_id: pane_id.to_string(),
-    };
+    let pane_key = PaneKey::for_pane(mux, pane_id);
     StateStore::new().ok()?.get_agent(&pane_key).ok().flatten()
 }
 
@@ -225,26 +218,29 @@ pub fn is_current_record(mux: &dyn Multiplexer, state: &AgentState) -> bool {
         .is_some_and(|pid| same_incarnation(state, pid, snapshot.boot_id.as_deref()))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn persist_agent_snapshot(
-    mux: &dyn Multiplexer,
-    pane_id: &str,
+/// Fields one state write applies on top of the live pane snapshot.
+#[derive(Clone, Default)]
+struct SnapshotUpdate {
     status: Option<AgentStatus>,
     title_override: Option<String>,
     agent_session_id: Option<String>,
     prompt: PromptUpdate,
+    /// Merge with the stored record of the same agent incarnation instead of
+    /// replacing it.
     preserve_existing: bool,
     remote: Option<RemoteUpdate>,
     owner: Option<AgentOwner>,
+}
+
+fn persist_agent_snapshot(
+    mux: &dyn Multiplexer,
+    pane_id: &str,
+    update: SnapshotUpdate,
 ) -> Option<StatusTransition> {
     let Ok(store) = StateStore::new() else {
         return None;
     };
-    let pane_key = PaneKey {
-        backend: mux.name().to_string(),
-        instance: mux.instance_id(),
-        pane_id: pane_id.to_string(),
-    };
+    let pane_key = PaneKey::for_pane(mux, pane_id);
     let result = (|| -> anyhow::Result<Option<StatusTransition>> {
         // Persistence is best-effort: unrelated writers must not keep a hook
         // retrying forever, and rejected snapshots must never be applied.
@@ -269,13 +265,7 @@ fn persist_agent_snapshot(
                     store,
                     pane_key.clone(),
                     snapshot,
-                    status,
-                    title_override.clone(),
-                    agent_session_id.clone(),
-                    prompt.clone(),
-                    preserve_existing,
-                    remote.clone(),
-                    owner.clone(),
+                    update.clone(),
                 ))
             })? {
                 return Ok(transition);
@@ -290,19 +280,21 @@ fn persist_agent_snapshot(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn persist_agent_snapshot_locked(
     store: &StateStore,
     pane_key: PaneKey,
     snapshot: LivePaneSnapshot,
-    status: Option<AgentStatus>,
-    title_override: Option<String>,
-    agent_session_id: Option<String>,
-    prompt: PromptUpdate,
-    preserve_existing: bool,
-    remote: Option<RemoteUpdate>,
-    owner: Option<AgentOwner>,
+    update: SnapshotUpdate,
 ) -> Option<StatusTransition> {
+    let SnapshotUpdate {
+        status,
+        title_override,
+        agent_session_id,
+        prompt,
+        preserve_existing,
+        remote,
+        owner,
+    } = update;
     let pane_id = &pane_key.pane_id;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -553,13 +545,11 @@ mod tests {
             store,
             default_pane_key(),
             snapshot(pid),
-            Some(status),
-            None,
-            None,
-            PromptUpdate::Keep,
-            true,
-            None,
-            None,
+            SnapshotUpdate {
+                status: Some(status),
+                preserve_existing: true,
+                ..Default::default()
+            },
         )
     }
 
@@ -604,13 +594,12 @@ mod tests {
                 &store,
                 default_pane_key(),
                 snapshot(pid),
-                Some(AgentStatus::Working),
-                None,
-                None,
-                PromptUpdate::Keep,
-                true,
-                None,
-                owner,
+                SnapshotUpdate {
+                    status: Some(AgentStatus::Working),
+                    preserve_existing: true,
+                    owner,
+                    ..Default::default()
+                },
             );
             store.get_agent(&default_pane_key()).unwrap().unwrap().owner
         };
@@ -646,13 +635,11 @@ mod tests {
             &store,
             default_pane_key(),
             snapshot(7),
-            None,
-            Some("title".into()),
-            None,
-            PromptUpdate::Keep,
-            true,
-            None,
-            None,
+            SnapshotUpdate {
+                title_override: Some("title".into()),
+                preserve_existing: true,
+                ..Default::default()
+            },
         );
         assert_eq!(title_only, None);
         assert_eq!(stored_token(&store), token);
@@ -661,13 +648,11 @@ mod tests {
             &store,
             default_pane_key(),
             snapshot(7),
-            None,
-            None,
-            None,
-            PromptUpdate::Clear,
-            false,
-            None,
-            None,
+            SnapshotUpdate {
+                prompt: PromptUpdate::Clear,
+                preserve_existing: false,
+                ..Default::default()
+            },
         );
         assert_eq!(registration, None);
         assert_eq!(stored_token(&store), None);

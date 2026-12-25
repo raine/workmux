@@ -114,11 +114,7 @@ fn send_local<'a>(
         status_ts: agent.status_ts.filter(|_| baseline),
         sent_at: cache::now(),
     };
-    let key = PaneKey {
-        backend: mux.name().to_string(),
-        instance: mux.instance_id(),
-        pane_id: pane_id.clone(),
-    };
+    let key = PaneKey::for_pane(mux, &pane_id);
     if let Err(err) = store.set_sent_turn(&key, &fence) {
         tracing::warn!(pane_id, "failed to record the sent turn: {err:#}");
     }
