@@ -13,13 +13,12 @@ use anyhow::{Context, Result};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
 use crate::config::AllowedDomainRule;
-use crate::sandbox::accept::AcceptErrors;
+use crate::sandbox::accept::{AcceptErrors, ConnectionLimit};
 use crate::sandbox::constant_time::constant_time_eq;
 use crate::sandbox::rpc::generate_token;
 
@@ -56,57 +55,6 @@ pub struct NetworkProxy {
 pub struct ProxyHandle {
     _handle: thread::JoinHandle<()>,
     _limit: Arc<ConnectionLimit>,
-}
-
-struct ConnectionLimit {
-    active: AtomicUsize,
-    max: usize,
-}
-
-struct ConnectionPermit {
-    limit: Arc<ConnectionLimit>,
-}
-
-impl ConnectionLimit {
-    fn new(max: usize) -> Arc<Self> {
-        Arc::new(Self {
-            active: AtomicUsize::new(0),
-            max,
-        })
-    }
-
-    fn try_acquire(self: &Arc<Self>) -> Result<ConnectionPermit, usize> {
-        let mut active = self.active.load(Ordering::Relaxed);
-        loop {
-            if active >= self.max {
-                return Err(active);
-            }
-            match self.active.compare_exchange_weak(
-                active,
-                active + 1,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => {
-                    return Ok(ConnectionPermit {
-                        limit: Arc::clone(self),
-                    });
-                }
-                Err(current) => active = current,
-            }
-        }
-    }
-
-    #[cfg(test)]
-    fn active(&self) -> usize {
-        self.active.load(Ordering::Relaxed)
-    }
-}
-
-impl Drop for ConnectionPermit {
-    fn drop(&mut self) {
-        self.limit.active.fetch_sub(1, Ordering::Relaxed);
-    }
 }
 
 impl NetworkProxy {
@@ -1012,53 +960,6 @@ mod tests {
         let response =
             proxy_request_status_line(proxy.port, "CONNECT example.com:443 HTTP/1.1\r\n\r\n");
         assert!(response.contains("407"));
-    }
-
-    #[test]
-    fn connection_limit_rejects_zero_capacity() {
-        let limit = ConnectionLimit::new(0);
-        assert!(matches!(limit.try_acquire(), Err(0)));
-        assert_eq!(limit.active(), 0);
-    }
-
-    #[test]
-    fn connection_limit_is_preserved_under_contention() {
-        let limit = ConnectionLimit::new(4);
-        let barrier = Arc::new(std::sync::Barrier::new(16));
-        let handles: Vec<_> = (0..16)
-            .map(|_| {
-                let limit = Arc::clone(&limit);
-                let barrier = Arc::clone(&barrier);
-                thread::spawn(move || {
-                    barrier.wait();
-                    let permit = limit.try_acquire().ok();
-                    barrier.wait();
-                    permit
-                })
-            })
-            .collect();
-        let permits: Vec<_> = handles
-            .into_iter()
-            .filter_map(|handle| handle.join().unwrap())
-            .collect();
-        assert_eq!(permits.len(), 4);
-        assert_eq!(limit.active(), 4);
-        drop(permits);
-        assert_eq!(limit.active(), 0);
-        assert!(limit.try_acquire().is_ok());
-    }
-
-    #[test]
-    fn connection_permit_is_released_after_panic() {
-        let limit = ConnectionLimit::new(1);
-        let permit = limit.try_acquire().unwrap();
-        let handle = thread::spawn(move || {
-            let _permit = permit;
-            panic!("test panic");
-        });
-        assert!(handle.join().is_err());
-        assert_eq!(limit.active(), 0);
-        assert!(limit.try_acquire().is_ok());
     }
 
     #[test]
