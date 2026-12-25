@@ -976,10 +976,6 @@ impl Multiplexer for RexBackend {
         util::run_detached_sh_c(&script)
     }
 
-    fn run_deferred_script(&self, script: &str) -> Result<()> {
-        util::run_detached_sh_c(script)
-    }
-
     // Window targets carry the parent session a window-mode worktree was
     // opened in. Without these, the defaults look only in the session workmux
     // runs from, so `close` from another session reports no open window.
@@ -1221,10 +1217,6 @@ impl Multiplexer for RexBackend {
     }
 
     fn clear_status(&self, _pane_id: &str) -> Result<()> {
-        Ok(())
-    }
-
-    fn ensure_status_format(&self, _pane_id: &str) -> Result<()> {
         Ok(())
     }
 

@@ -323,18 +323,6 @@ impl Multiplexer for WezTermBackend {
         ))
     }
 
-    fn session_exists(&self, _full_name: &str) -> Result<bool> {
-        // WezTerm doesn't have persistent sessions like tmux.
-        // Workspaces are ephemeral and not queryable via CLI.
-        Ok(false)
-    }
-
-    fn kill_session(&self, _full_name: &str) -> Result<()> {
-        // WezTerm doesn't have persistent sessions to kill.
-        // Workspaces disappear when their last window closes.
-        Ok(())
-    }
-
     fn kill_window(&self, full_name: &str) -> Result<()> {
         let panes = self.list_panes()?;
         let tab_panes = self.matching_tab_panes(&panes, full_name);
@@ -384,10 +372,6 @@ impl Multiplexer for WezTermBackend {
         Err(anyhow::anyhow!(
             "Session mode is not supported in WezTerm. Use window mode instead."
         ))
-    }
-
-    fn run_deferred_script(&self, script: &str) -> Result<()> {
-        util::run_detached_sh_c(script)
     }
 
     fn shell_select_window_cmd(&self, full_name: &str) -> Result<String> {
@@ -651,11 +635,6 @@ impl Multiplexer for WezTermBackend {
 
     fn clear_status(&self, _pane_id: &str) -> Result<()> {
         // No UI cleanup needed - tab title remains stable
-        Ok(())
-    }
-
-    fn ensure_status_format(&self, _pane_id: &str) -> Result<()> {
-        // No-op for WezTerm - status is displayed via tab title, not tmux-style format
         Ok(())
     }
 

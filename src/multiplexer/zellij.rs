@@ -14,8 +14,8 @@ use tracing::{debug, warn};
 use crate::cmd::Cmd;
 use crate::config::{SplitDirection, WindowPlacement};
 
+use super::Multiplexer;
 use super::types::{CreateWindowParams, LivePaneInfo};
-use super::{Multiplexer, util};
 
 // Zero-width markers let workmux replace or remove only the status suffix it
 // owns, without mistaking user-provided title text or custom icons for status.
@@ -1186,10 +1186,6 @@ impl Multiplexer for ZellijBackend {
         ))
     }
 
-    fn run_deferred_script(&self, script: &str) -> Result<()> {
-        util::run_detached_sh_c(script)
-    }
-
     fn shell_select_window_cmd(&self, full_name: &str) -> Result<String> {
         let tab = self.find_tab_by_name(full_name)?;
         Ok(format!(
@@ -1647,11 +1643,6 @@ impl Multiplexer for ZellijBackend {
         if let Some(base_name) = tab_name_without_status(&current_name) {
             self.rename_tab_by_id(tab_id, base_name)?;
         }
-        Ok(())
-    }
-
-    fn ensure_status_format(&self, _pane_id: &str) -> Result<()> {
-        // No-op for zellij
         Ok(())
     }
 

@@ -451,10 +451,6 @@ impl Multiplexer for KittyBackend {
         Ok(())
     }
 
-    fn run_deferred_script(&self, script: &str) -> Result<()> {
-        util::run_detached_sh_c(script)
-    }
-
     fn shell_select_window_cmd(&self, full_name: &str) -> Result<String> {
         let window_id = self.first_scoped_tab_window_id(full_name)?;
         Ok(format!(
@@ -657,12 +653,6 @@ impl Multiplexer for KittyBackend {
                 "workmux_status=",
             ])
             .run();
-        Ok(())
-    }
-
-    fn ensure_status_format(&self, _pane_id: &str) -> Result<()> {
-        // No-op for kitty - status is displayed via user variables
-        // Users need custom tab_bar.py to display status icons
         Ok(())
     }
 

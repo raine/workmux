@@ -368,8 +368,10 @@ pub trait Multiplexer: Send + Sync {
     }
 
     /// Run a deferred script in the background (for cleanup operations).
-    /// For tmux, this uses `run-shell`. For other backends, may use different mechanisms.
-    fn run_deferred_script(&self, script: &str) -> Result<()>;
+    /// The default detaches a local shell; tmux uses `run-shell` instead.
+    fn run_deferred_script(&self, script: &str) -> Result<()> {
+        util::run_detached_sh_c(script)
+    }
 
     /// Generate a shell command string to select/focus a window by full name.
     /// Used in deferred scripts that run asynchronously via `run_deferred_script`.
@@ -654,8 +656,11 @@ pub trait Multiplexer: Send + Sync {
     /// Clear status from a pane
     fn clear_status(&self, pane_id: &str) -> Result<()>;
 
-    /// Ensure the status format is configured (for backends that need it)
-    fn ensure_status_format(&self, pane_id: &str) -> Result<()>;
+    /// Ensure the status format is configured. The default is a no-op, for
+    /// backends that display status without a format option.
+    fn ensure_status_format(&self, _pane_id: &str) -> Result<()> {
+        Ok(())
+    }
 
     // === Pane Setup ===
 
