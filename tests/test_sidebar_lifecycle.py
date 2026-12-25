@@ -1,5 +1,8 @@
 """Sidebar lifecycle notifications through real tmux hooks."""
 
+import os
+import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -160,3 +163,66 @@ def test_pane_event_wakes_sidebar_daemon(
         hooks = env.tmux(["show-hooks", "-g"]).stdout
         assert "pane-exited[98]" not in hooks
         assert "window-pane-changed[98]" not in hooks
+
+
+def test_unknown_window_size_leaves_sidebars_alone(
+    mux_server: TmuxEnvironment, workmux_exe_path: Path, tmp_path: Path
+):
+    env = mux_server
+    env.env["TMPDIR"] = "/tmp"
+    env.tmux(["set-environment", "-g", "TMPDIR", "/tmp"])
+    env.env["TMUX"] = f"{env.socket_path},0,0"
+    assert env.runner_pane_id is not None
+    env.env["TMUX_PANE"] = env.runner_pane_id
+    window = env.tmux(
+        ["display-message", "-p", "-t", env.runner_pane_id, "#{window_id}"]
+    ).stdout.strip()
+
+    real_tmux = shutil.which("tmux", path=env.env["PATH"])
+    assert real_tmux is not None
+    shim_dir = tmp_path / "bin"
+    shim_dir.mkdir()
+    shim = shim_dir / "tmux"
+    shim.write_text(
+        "#!/bin/sh\n"
+        'for arg in "$@"; do [ "$arg" = "#{window_width}" ] && exit 1; done\n'
+        f'exec {shlex.quote(real_tmux)} "$@"\n'
+    )
+    shim.chmod(0o755)
+
+    def sidebar_widths(target: str):
+        panes = env.tmux(
+            ["list-panes", "-t", target, "-F", "#{@workmux_role} #{pane_width}"]
+        ).stdout.splitlines()
+        return [int(pane.split()[1]) for pane in panes if pane.startswith("sidebar ")]
+
+    def run_without_window_width(*args: str):
+        path = env.env["PATH"]
+        env.env["PATH"] = f"{shim_dir}{os.pathsep}{path}"
+        try:
+            env.run_command([str(workmux_exe_path), *args])
+        finally:
+            env.env["PATH"] = path
+
+    env.run_command([str(workmux_exe_path), "sidebar", "on"])
+    try:
+        env.tmux(["set-option", "-g", "@workmux_sidebar_width", "30"])
+        env.run_command([str(workmux_exe_path), "_sidebar-reflow", "--window", window])
+        assert sidebar_widths(window) == [30]
+
+        run_without_window_width("_sidebar-reflow", "--window", window)
+        assert sidebar_widths(window) == [30]
+
+        # Only the sync below may place a sidebar in the new window.
+        env.tmux(["set-hook", "-gu", "after-new-window[99]"])
+        new_window = env.tmux(
+            ["new-window", "-d", "-P", "-F", "#{window_id}", "/bin/sh"]
+        ).stdout.strip()
+        run_without_window_width("_sidebar-sync", "--window", new_window)
+        assert sidebar_widths(new_window) == []
+        env.run_command(
+            [str(workmux_exe_path), "_sidebar-sync", "--window", new_window]
+        )
+        assert sidebar_widths(new_window) == [30]
+    finally:
+        env.run_command([str(workmux_exe_path), "sidebar", "off"])

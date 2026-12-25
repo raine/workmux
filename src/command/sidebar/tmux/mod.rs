@@ -215,8 +215,9 @@ pub(super) fn effective_size_for(
     )
 }
 
-/// A window's extent along the sidebar's axis, or 0 when tmux can't say.
-fn window_extent(tmux: &TmuxHost, window_id: &str, position: SidebarPosition) -> u16 {
+/// A window's extent along the sidebar's axis, or `None` when tmux can't say.
+/// A sidebar sized for an unknown extent would shrink to one cell.
+fn window_extent(tmux: &TmuxHost, window_id: &str, position: SidebarPosition) -> Option<u16> {
     let format = match position {
         SidebarPosition::Left => "#{window_width}",
         SidebarPosition::Top => "#{window_height}",
@@ -226,7 +227,7 @@ fn window_extent(tmux: &TmuxHost, window_id: &str, position: SidebarPosition) ->
         .run_and_capture_stdout()
         .ok()
         .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(0)
+        .filter(|&cells| cells > 0)
 }
 
 /// Reflow all sidebar windows except the given one.
@@ -239,7 +240,9 @@ pub(super) fn reflow_all_sidebars_except(tmux: &TmuxHost, exclude_window_id: &st
         if window_id == exclude_window_id {
             continue;
         }
-        let extent = window_extent(tmux, &window_id, position);
+        let Some(extent) = window_extent(tmux, &window_id, position) else {
+            continue;
+        };
         let size = resolve_extent_for(&config, position, extent, synced);
         layout_tree::reflow_after_sidebar_add(tmux, &window_id, &pane_id, position, size);
     }
@@ -266,12 +269,10 @@ pub(super) fn reflow_all(tmux: &TmuxHost, exclude_window: Option<&str>) -> Resul
             continue;
         }
 
-        let current_extent = window_extent(tmux, &window_id, position);
-        if current_extent == 0 {
+        let Some(extent) = window_extent(tmux, &window_id, position) else {
             continue;
-        }
-
-        let size = resolve_extent_for(&config, position, current_extent, synced);
+        };
+        let size = resolve_extent_for(&config, position, extent, synced);
         layout_tree::reflow_after_sidebar_add(tmux, &window_id, &pane_id, position, size);
     }
 
@@ -470,12 +471,14 @@ pub(super) fn toggle_session(tmux: &TmuxHost, appearance: &Appearance) -> Result
     }
 }
 
-fn get_sidebar_position_and_size(tmux: &TmuxHost, target: &str) -> (SidebarPosition, u16) {
+/// The position and size of a window's sidebar, or `None` when tmux can't say
+/// how large the window is.
+fn get_sidebar_position_and_size(tmux: &TmuxHost, target: &str) -> Option<(SidebarPosition, u16)> {
     let config = Config::load(None).unwrap_or_default();
     let position = read_sidebar_position(&tmux.host(), &config);
-    let extent = window_extent(tmux, target, position);
+    let extent = window_extent(tmux, target, position)?;
     let size = effective_size_for(tmux, &config, position, extent);
-    (position, size)
+    Some((position, size))
 }
 
 /// Resolve window ID from an optional argument, falling back to current window.
@@ -511,7 +514,9 @@ pub(super) fn sync(tmux: &TmuxHost, window_id: Option<&str>) -> Result<()> {
         return Ok(());
     }
 
-    let (position, size) = get_sidebar_position_and_size(tmux, &target);
+    let Some((position, size)) = get_sidebar_position_and_size(tmux, &target) else {
+        return Ok(());
+    };
     create_sidebar_in_window(tmux, &target, position, size)?;
 
     Ok(())
@@ -541,7 +546,9 @@ pub(super) fn reflow(tmux: &TmuxHost, window_id: Option<&str>) -> Result<()> {
         return Ok(());
     };
 
-    let (position, size) = get_sidebar_position_and_size(tmux, &target);
+    let Some((position, size)) = get_sidebar_position_and_size(tmux, &target) else {
+        return Ok(());
+    };
     layout_tree::reflow_after_sidebar_add(tmux, &target, &sidebar_pane_id, position, size);
     Ok(())
 }
