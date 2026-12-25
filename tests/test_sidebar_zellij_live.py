@@ -46,15 +46,17 @@ class LiveZellij:
     def action(
         self, *args: str, check: bool = True
     ) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
+        result = subprocess.run(
             [self.zellij, "--session", self.session, "action", *args],
             cwd=self.root,
             env=self.env,
             capture_output=True,
             text=True,
             timeout=10,
-            check=check,
+            check=False,
         )
+        assert not check or result.returncode == 0, (args, result.stderr)
+        return result
 
     def panes(self) -> list[dict[str, Any]]:
         deadline = time.monotonic() + 3
@@ -121,6 +123,8 @@ def live_zellij(
             XDG_RUNTIME_DIR=str(root / "runtime"),
             TMPDIR=directory,
             ZELLIJ_LOG_DIR=str(root / "logs"),
+            # Zellij ignores XDG_CONFIG_HOME on macOS.
+            ZELLIJ_CONFIG_DIR=str(root / "config" / "zellij"),
             TERM="xterm-256color",
             SHELL="/bin/bash",
             WORKMUX_BACKEND="zellij",
@@ -169,31 +173,38 @@ def live_zellij(
                     stream.feed(chunk)
                     if b"\x1b]11;?" in chunk:
                         os.write(master, b"\x1b]11;rgb:0000/0000/0000\x1b\\")
+                    # Zellij sends this after a query a pane made, to find the end of
+                    # the replies. The pane waits for a timeout if it goes unanswered.
+                    if b"\x1b[c" in chunk:
+                        os.write(master, b"\x1b[?62;22c")
 
             reader = threading.Thread(target=drain, daemon=True)
             reader.start()
             harness = LiveZellij(root, workmux_exe_path, zellij, session, env, screen)
             try:
-
-                def ready() -> bool:
-                    result = harness.action(
-                        "list-panes", "--json", "--all", check=False
-                    )
-                    return (
-                        result.returncode == 0
-                        and bool(result.stdout.strip())
-                        and bool(json.loads(result.stdout))
-                    )
-
-                assert poll_until(ready, timeout=15), repr(output[-2000:])
-                # CLI actions use the last client to send a keystroke.
-                os.write(master, b"\r")
+                # Older releases can hang CLI calls made before the UI is up.
                 assert poll_until(
                     lambda: (
                         "Zellij" in screen.display[0] and "Ctrl" in screen.display[-1]
                     ),
-                    timeout=10,
-                ), screen.display
+                    timeout=15,
+                ), (screen.display, repr(output[-2000:]))
+
+                # Zellij 0.46 can open a floating setup screen, which blocks splits.
+                for pane in harness.panes():
+                    if pane["is_floating"] and not pane["is_suppressed"]:
+                        harness.action(
+                            "close-pane", "--pane-id", f"plugin_{pane['id']}"
+                        )
+
+                # CLI actions apply to the last client that sent a keystroke, and
+                # Zellij can drop keystrokes while it queries the terminal.
+                def client_registered() -> bool:
+                    os.write(master, b"\r")
+                    result = harness.action("current-tab-info", "--json", check=False)
+                    return result.returncode == 0 and bool(result.stdout.strip())
+
+                assert poll_until(client_registered, timeout=10), screen.display
                 yield harness
             finally:
                 if real_daemon:
@@ -276,8 +287,16 @@ def test_worktree_tab_closes_after_its_calling_pane_exits(
         subprocess.run(args, cwd=mux.root, env=env, check=True, timeout=30)
 
     def tab_names() -> list[str]:
-        output = mux.action("list-tabs", "--json", check=False).stdout
-        return [tab["name"] for tab in json.loads(output)] if output.strip() else []
+        # Releases up to 0.45.1 can return nothing, which does not mean no tabs.
+        output = ""
+
+        def listed() -> bool:
+            nonlocal output
+            output = mux.action("list-tabs", "--json", check=False).stdout.strip()
+            return bool(output)
+
+        assert poll_until(listed)
+        return [tab["name"] for tab in json.loads(output)]
 
     # The second pane keeps the tab open when the calling pane exits.
     (mux.root / ".workmux.yaml").write_text(
@@ -323,7 +342,9 @@ def test_worktree_tab_closes_after_its_calling_pane_exits(
     if command == "close":
         assert worktree.exists()
     else:
-        assert poll_until(lambda: not worktree.exists(), timeout=10)
+        # Cleanup moves the worktree aside, updates .git and then deletes it. Wait
+        # for the end, or it writes to .git while the fixture deletes that.
+        assert poll_until(lambda: not any(worktree.parent.iterdir()), timeout=10)
 
 
 def ui_geometry(panes: list[dict[str, Any]]) -> dict[int, tuple[int, ...]]:
@@ -378,6 +399,23 @@ def test_sidebar_retains_panes_and_rendered_bars(
     after = live_zellij.panes()
     assert {pane["id"] for pane in after if not pane["is_plugin"]} == original_ids
     assert ui_geometry(after) == original_bars
+
+
+def test_sidebar_retains_the_compact_bar(live_zellij: LiveZellij):
+    live_zellij.action(
+        "override-layout",
+        "--layout-string",
+        'layout { pane; pane size=1 borderless=true { plugin location="compact-bar"; }; }',
+    )
+
+    def compact_bars() -> list[tuple[int, ...]]:
+        return list(ui_geometry(live_zellij.panes()).values())
+
+    full_width = [(0, 44, 160, 1)]
+    assert poll_until(lambda: compact_bars() == full_width), live_zellij.panes()
+    for action in ("on", "off"):
+        live_zellij.sidebar(action)
+        assert compact_bars() == full_width
 
 
 def test_sidebar_retains_nested_content(live_zellij: LiveZellij):
@@ -575,10 +613,12 @@ def test_sidebar_preserves_feature_tabs(
                 and len(original_order[pane["tab_id"]]) > 1
             )
             live_zellij.action("focus-pane-id", f"terminal_{sidebar['id']}")
+            # Keys typed before the sidebar reads input are lost.
             assert poll_until(
                 lambda: any(
-                    "workmux" in line.lower() for line in live_zellij.screen.display
-                )
+                    "No agents running" in line for line in live_zellij.screen.display
+                ),
+                timeout=10,
             ), live_zellij.screen.display
             live_zellij.action("write-chars", "qy")
 
