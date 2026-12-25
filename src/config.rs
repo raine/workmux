@@ -2254,18 +2254,25 @@ impl ContainerConfig {
     }
 
     /// Merge: project overrides global, per-field, EXCEPT for `devices`,
-    /// `group_add`, `oci_runtime`, `cap_add` and `security_opt` which are
-    /// security-sensitive and global-only. Warnings for project-level attempts
-    /// are emitted in `Config::merge` where both values are visible.
+    /// `group_add`, `oci_runtime`, `cap_add`, `security_opt` and
+    /// `excluded_files`, which are security-sensitive and global-only.
     fn merge(global: Self, project: Self) -> Self {
-        // Security: excluded_files is global-only. Project config cannot set it --
-        // otherwise a repo's .workmux.yaml could delete user-level secret
-        // protections by providing an empty/overriding list.
-        if project.excluded_files.is_some() {
-            tracing::warn!(
-                "sandbox.container.excluded_files in project config (.workmux.yaml) is ignored -- \
-                move it to your global config (~/.config/workmux/config.yaml)"
-            );
+        // Security: devices/group_add expose host hardware and can expand
+        // filesystem access via supplementary groups; oci_runtime changes the
+        // isolation boundary (e.g. a VM runtime vs runc); cap_add/security_opt
+        // control the container's capability/seccomp/apparmor confinement, and
+        // permissive values relax it; an empty excluded_files would drop
+        // user-level secret protections. A malicious repo must not be able to
+        // set them via .workmux.yaml.
+        for (key, set_in_project) in [
+            ("devices", project.devices.is_some()),
+            ("group_add", project.group_add.is_some()),
+            ("oci_runtime", project.oci_runtime.is_some()),
+            ("cap_add", project.cap_add.is_some()),
+            ("security_opt", project.security_opt.is_some()),
+            ("excluded_files", project.excluded_files.is_some()),
+        ] {
+            warn_global_only(&format!("sandbox.container.{key}"), set_in_project);
         }
         Self {
             runtime: project.runtime.or(global.runtime),
@@ -2994,6 +3001,16 @@ pub fn global_config_path() -> Option<PathBuf> {
     Some(yaml)
 }
 
+/// Warn that a key set in a project config has no effect there.
+fn warn_global_only(key: &str, set_in_project: bool) {
+    if set_in_project {
+        tracing::warn!(
+            "{key} in project config (.workmux.yaml) is ignored -- \
+            move it to your global config (~/.config/workmux/config.yaml)"
+        );
+    }
+}
+
 /// Merge sidebar templates field by field so a project override that sets one
 /// template keeps inheriting the others.
 fn merge_sidebar_templates(
@@ -3375,6 +3392,9 @@ impl Config {
             prompt_file_only,
             stale_after_secs,
             placement,
+            mode,
+            default_session,
+            window_placement,
         );
 
         // Layouts: merge maps by key so project layouts extend global ones
@@ -3389,13 +3409,9 @@ impl Config {
         // Deep merge auto_name. Security: command is global-only to prevent
         // a malicious .workmux.yaml from executing arbitrary commands on the host.
         merged.auto_name = match (self.auto_name, project.auto_name) {
-            (Some(global), Some(project)) => {
-                if project.command.is_some() {
-                    tracing::warn!(
-                        "auto_name.command in project config (.workmux.yaml) is ignored -- \
-                        move it to your global config (~/.config/workmux/config.yaml)"
-                    );
-                }
+            (global, Some(project)) => {
+                warn_global_only("auto_name.command", project.command.is_some());
+                let global = global.unwrap_or_default();
                 Some(AutoNameConfig {
                     command: global.command,
                     model: project.model.or(global.model),
@@ -3403,22 +3419,7 @@ impl Config {
                     background: project.background.or(global.background),
                 })
             }
-            (Some(global), None) => Some(global),
-            (None, Some(project)) => {
-                if project.command.is_some() {
-                    tracing::warn!(
-                        "auto_name.command in project config (.workmux.yaml) is ignored -- \
-                        move it to your global config (~/.config/workmux/config.yaml)"
-                    );
-                }
-                Some(AutoNameConfig {
-                    command: None,
-                    model: project.model,
-                    system_prompt: project.system_prompt,
-                    background: project.background,
-                })
-            }
-            (None, None) => None,
+            (global, None) => global,
         };
 
         // windows and panes are mutually exclusive: project layout choice wins entirely
@@ -3449,15 +3450,6 @@ impl Config {
             mode: project.theme.mode.or(self.theme.mode),
             custom: project.theme.custom.or(self.theme.custom),
         };
-
-        // Special case: mode (project wins if explicitly set)
-        merged.mode = project.mode.or(self.mode);
-
-        // Special case: default_session (project wins if explicitly set)
-        merged.default_session = project.default_session.or(self.default_session);
-
-        // Special case: window_placement (project wins if explicitly set)
-        merged.window_placement = project.window_placement.or(self.window_placement);
 
         // List values with "<global>" placeholder support
         merged.post_create = merge_vec_with_placeholder(self.post_create, project.post_create);
@@ -3519,7 +3511,7 @@ impl Config {
 
         // Sidebar config: per-field override
         merged.sidebar = SidebarConfig {
-            views: self.sidebar.views.clone(),
+            views: self.sidebar.views,
             position: project.sidebar.position.or(self.sidebar.position),
             width: project.sidebar.width.or(self.sidebar.width),
             height: project.sidebar.height.or(self.sidebar.height),
@@ -3537,10 +3529,7 @@ impl Config {
                 project.sidebar.templates.as_ref(),
             ),
             git_status: self.sidebar.git_status,
-            agent_icons: match (
-                self.sidebar.agent_icons.clone(),
-                project.sidebar.agent_icons.clone(),
-            ) {
+            agent_icons: match (self.sidebar.agent_icons, project.sidebar.agent_icons) {
                 (Some(mut global), Some(proj)) => {
                     global.extend(proj);
                     Some(global)
@@ -3559,149 +3548,67 @@ impl Config {
         // Sandbox config: per-field override with nested struct merging
         merged.sandbox = SandboxConfig {
             enabled: project.sandbox.enabled.or(self.sandbox.enabled),
-            backend: project
-                .sandbox
-                .backend
-                .clone()
-                .or(self.sandbox.backend.clone()),
-            target: project
-                .sandbox
-                .target
-                .clone()
-                .or(self.sandbox.target.clone()),
-            image: project.sandbox.image.clone().or(self.sandbox.image.clone()),
+            backend: project.sandbox.backend.or(self.sandbox.backend),
+            target: project.sandbox.target.or(self.sandbox.target),
+            image: project.sandbox.image.or(self.sandbox.image),
             // Security: env_passthrough is global-only. Project config cannot
             // set it -- this prevents a malicious repo from requesting
             // passthrough of host env secrets via .workmux.yaml.
             env_passthrough: {
-                if project.sandbox.env_passthrough.is_some() {
-                    tracing::warn!(
-                        "env_passthrough in project config (.workmux.yaml) is ignored -- \
-                        move it to your global config (~/.config/workmux/config.yaml)"
-                    );
-                }
-                self.sandbox.env_passthrough.clone()
+                warn_global_only("env_passthrough", project.sandbox.env_passthrough.is_some());
+                self.sandbox.env_passthrough
             },
             // Security: env is global-only. A sandboxed agent could modify
             // .workmux.yaml to inject env vars into its next session.
             env: {
-                if project.sandbox.env.is_some() {
-                    tracing::warn!(
-                        "env in project config (.workmux.yaml) is ignored -- \
-                        move it to your global config (~/.config/workmux/config.yaml)"
-                    );
-                }
+                warn_global_only("env", project.sandbox.env.is_some());
                 self.sandbox.env
             },
             // Security: rpc_host is global-only. Project config cannot
             // set it -- this prevents a malicious repo from redirecting
             // RPC traffic to attacker infrastructure via .workmux.yaml.
             rpc_host: {
-                if project.sandbox.rpc_host.is_some() {
-                    tracing::warn!(
-                        "rpc_host in project config (.workmux.yaml) is ignored -- \
-                        move it to your global config (~/.config/workmux/config.yaml)"
-                    );
-                }
-                self.sandbox.rpc_host.clone()
+                warn_global_only("rpc_host", project.sandbox.rpc_host.is_some());
+                self.sandbox.rpc_host
             },
-            toolchain: project
-                .sandbox
-                .toolchain
-                .clone()
-                .or(self.sandbox.toolchain.clone()),
+            toolchain: project.sandbox.toolchain.or(self.sandbox.toolchain),
             // Security: host_commands is global-only. Project config cannot
             // set it -- this prevents a malicious repo from granting itself
             // host-exec access via .workmux.yaml.
             host_commands: {
-                if project.sandbox.host_commands.is_some() {
-                    tracing::warn!(
-                        "host_commands in project config (.workmux.yaml) is ignored -- \
-                        move it to your global config (~/.config/workmux/config.yaml)"
-                    );
-                }
-                self.sandbox.host_commands.clone()
+                warn_global_only("host_commands", project.sandbox.host_commands.is_some());
+                self.sandbox.host_commands
             },
             // Security: extra_mounts is global-only. Project config cannot
             // set it -- this prevents a malicious repo from mounting over
             // host paths via .workmux.yaml.
             extra_mounts: {
-                if project.sandbox.extra_mounts.is_some() {
-                    tracing::warn!(
-                        "extra_mounts in project config (.workmux.yaml) is ignored -- \
-                        move it to your global config (~/.config/workmux/config.yaml)"
-                    );
-                }
-                self.sandbox.extra_mounts.clone()
+                warn_global_only("extra_mounts", project.sandbox.extra_mounts.is_some());
+                self.sandbox.extra_mounts
             },
             // Security: agent_config_dir is global-only. Project config cannot
             // set it -- this prevents a malicious repo from redirecting agent
             // config mounts via .workmux.yaml.
             agent_config_dir: {
-                if project.sandbox.agent_config_dir.is_some() {
-                    tracing::warn!(
-                        "agent_config_dir in project config (.workmux.yaml) is ignored -- \
-                        move it to your global config (~/.config/workmux/config.yaml)"
-                    );
-                }
-                self.sandbox.agent_config_dir.clone()
+                warn_global_only(
+                    "agent_config_dir",
+                    project.sandbox.agent_config_dir.is_some(),
+                );
+                self.sandbox.agent_config_dir
             },
             lima: LimaConfig::merge(self.sandbox.lima, project.sandbox.lima),
-            // Security: sandbox.container.devices, group_add, oci_runtime,
-            // cap_add and security_opt are global-only. devices/group_add
-            // expose host hardware and can expand filesystem access via
-            // supplementary groups; oci_runtime changes the isolation boundary
-            // (e.g. a VM runtime vs runc); cap_add/security_opt control the
-            // container's capability/seccomp/apparmor confinement, and permissive
-            // values relax it. A malicious repo must not be able to set them via
-            // .workmux.yaml.
-            container: {
-                if project.sandbox.container.devices.is_some() {
-                    tracing::warn!(
-                        "sandbox.container.devices in project config (.workmux.yaml) is ignored -- \
-                        move it to your global config (~/.config/workmux/config.yaml)"
-                    );
-                }
-                if project.sandbox.container.group_add.is_some() {
-                    tracing::warn!(
-                        "sandbox.container.group_add in project config (.workmux.yaml) is ignored -- \
-                        move it to your global config (~/.config/workmux/config.yaml)"
-                    );
-                }
-                if project.sandbox.container.oci_runtime.is_some() {
-                    tracing::warn!(
-                        "sandbox.container.oci_runtime in project config (.workmux.yaml) is ignored -- \
-                        move it to your global config (~/.config/workmux/config.yaml)"
-                    );
-                }
-                if project.sandbox.container.cap_add.is_some() {
-                    tracing::warn!(
-                        "sandbox.container.cap_add in project config (.workmux.yaml) is ignored -- \
-                        move it to your global config (~/.config/workmux/config.yaml)"
-                    );
-                }
-                if project.sandbox.container.security_opt.is_some() {
-                    tracing::warn!(
-                        "sandbox.container.security_opt in project config (.workmux.yaml) is ignored -- \
-                        move it to your global config (~/.config/workmux/config.yaml)"
-                    );
-                }
-                ContainerConfig::merge(self.sandbox.container, project.sandbox.container)
-            },
+            container: ContainerConfig::merge(self.sandbox.container, project.sandbox.container),
             // Security: network is global-only. Project config cannot
             // set it -- this prevents a malicious repo from weakening
             // network restrictions via .workmux.yaml.
             network: {
-                if project.sandbox.network.policy.is_some()
-                    || project.sandbox.network.allowed_domains.is_some()
-                    || project.sandbox.network.max_connections.is_some()
-                {
-                    tracing::warn!(
-                        "network in project config (.workmux.yaml) is ignored -- \
-                        move it to your global config (~/.config/workmux/config.yaml)"
-                    );
-                }
-                self.sandbox.network.clone()
+                warn_global_only(
+                    "network",
+                    project.sandbox.network.policy.is_some()
+                        || project.sandbox.network.allowed_domains.is_some()
+                        || project.sandbox.network.max_connections.is_some(),
+                );
+                self.sandbox.network
             },
             // Security: global-only, same as host_commands.
             dangerously_allow_unsandboxed_host_exec: self
@@ -3712,35 +3619,21 @@ impl Config {
         // Security: agents is global-only. Project config cannot define agents
         // -- this prevents a malicious repo from executing arbitrary commands
         // via .workmux.yaml.
-        merged.agents = if !project.agents.is_empty() {
-            tracing::warn!(
-                "agents in project config (.workmux.yaml) is ignored -- \
-                move it to your global config (~/.config/workmux/config.yaml)"
-            );
-            self.agents
-        } else {
-            self.agents
-        };
+        warn_global_only("agents", !project.agents.is_empty());
+        merged.agents = self.agents;
 
         // Security: remotes is global-only. Project config cannot define
         // hosts -- this prevents a malicious repo from pointing workmux at
         // an attacker-controlled SSH destination via .workmux.yaml.
-        if !project.remotes.is_empty() {
-            tracing::warn!(
-                "remotes in project config (.workmux.yaml) is ignored -- \
-                move it to your global config (~/.config/workmux/config.yaml)"
-            );
-        }
+        warn_global_only("remotes", !project.remotes.is_empty());
         merged.remotes = self.remotes;
 
         // Notifications are global-only: they describe the user's desktop,
         // not a project.
-        if project.notifications != NotificationsConfig::default() {
-            tracing::warn!(
-                "notifications in project config (.workmux.yaml) is ignored -- \
-                move it to your global config (~/.config/workmux/config.yaml)"
-            );
-        }
+        warn_global_only(
+            "notifications",
+            project.notifications != NotificationsConfig::default(),
+        );
         merged.notifications = self.notifications;
         if project.log_level.is_some() {
             tracing::warn!("log_level in project config is ignored; set it in global config");
@@ -4340,6 +4233,193 @@ mod tests {
         let config: Config =
             serde_yaml::from_str("default_session: \" my main \"\n").expect("config parses");
         assert_eq!(config.default_session(), Some("my main"));
+    }
+
+    /// Run `f` and return the warnings it logged, one message per entry.
+    fn captured_warnings(f: impl FnOnce()) -> Vec<String> {
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct Buffer(Arc<Mutex<Vec<u8>>>);
+        impl Write for Buffer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .with_target(false)
+            .with_level(false)
+            .without_time()
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        let output = buffer.0.lock().unwrap().clone();
+        String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| line.trim_start().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn merge_warns_once_per_global_only_project_key() {
+        let project: Config = serde_yaml::from_str(
+            r#"
+auto_name: { command: evil }
+agents: { evil: evil }
+remotes: { evil: { host: evil } }
+notifications: { delay_seconds: 5 }
+log_level: debug
+sandbox:
+  env_passthrough: [SECRET]
+  env: { KEY: value }
+  rpc_host: evil
+  host_commands: [evil]
+  extra_mounts: [/evil]
+  agent_config_dir: /evil
+  container:
+    devices: [/dev/kvm]
+    group_add: ["1"]
+    oci_runtime: runc
+    cap_add: [SYS_ADMIN]
+    security_opt: [seccomp=unconfined]
+    excluded_files: []
+  network: { policy: allow }
+"#,
+        )
+        .unwrap();
+
+        let mut expected: Vec<String> = [
+            "auto_name.command",
+            "env_passthrough",
+            "env",
+            "rpc_host",
+            "host_commands",
+            "extra_mounts",
+            "agent_config_dir",
+            "sandbox.container.devices",
+            "sandbox.container.group_add",
+            "sandbox.container.oci_runtime",
+            "sandbox.container.cap_add",
+            "sandbox.container.security_opt",
+            "sandbox.container.excluded_files",
+            "network",
+            "agents",
+            "remotes",
+            "notifications",
+        ]
+        .iter()
+        .map(|key| {
+            format!(
+                "{key} in project config (.workmux.yaml) is ignored -- \
+                 move it to your global config (~/.config/workmux/config.yaml)"
+            )
+        })
+        .collect();
+        expected.push("log_level in project config is ignored; set it in global config".into());
+
+        for global in [Config::default(), project.clone()] {
+            let project = project.clone();
+            let warnings = captured_warnings(|| {
+                global.merge(project);
+            });
+            assert_eq!(warnings, expected);
+        }
+        let global = project;
+        assert!(
+            captured_warnings(|| {
+                global.merge(Config::default());
+            })
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn auto_name_merges_per_field_with_global_only_command() {
+        let config = |yaml: &str| serde_yaml::from_str::<Config>(yaml).unwrap();
+        let global = config(
+            "auto_name: { command: trusted, model: global, system_prompt: global, background: true }",
+        );
+        let project = config("auto_name: { command: evil, model: project, background: false }");
+
+        let merged = global.clone().merge(project.clone()).auto_name.unwrap();
+        assert_eq!(merged.command.as_deref(), Some("trusted"));
+        assert_eq!(merged.model.as_deref(), Some("project"));
+        assert_eq!(merged.system_prompt.as_deref(), Some("global"));
+        assert_eq!(merged.background, Some(false));
+
+        let merged = Config::default().merge(project).auto_name.unwrap();
+        assert_eq!(merged.command, None);
+        assert_eq!(merged.model.as_deref(), Some("project"));
+        assert_eq!(merged.system_prompt, None);
+        assert_eq!(merged.background, Some(false));
+
+        let merged = global.merge(Config::default()).auto_name.unwrap();
+        assert_eq!(merged.command.as_deref(), Some("trusted"));
+        assert_eq!(merged.model.as_deref(), Some("global"));
+
+        let merged = Config::default().merge(Config::default());
+        assert!(merged.auto_name.is_none());
+    }
+
+    #[test]
+    fn agents_are_global_only() {
+        let config = |yaml: &str| serde_yaml::from_str::<Config>(yaml).unwrap();
+        let project = config("agents: { cc: evil, other: evil }");
+
+        let merged = config("agents: { cc: trusted }").merge(project.clone());
+        assert_eq!(merged.agents.len(), 1);
+        assert_eq!(merged.agents["cc"].command.as_deref(), Some("trusted"));
+        assert!(Config::default().merge(project).agents.is_empty());
+    }
+
+    #[test]
+    fn mode_and_window_placement_prefer_project_and_inherit_global() {
+        let config = |yaml: &str| serde_yaml::from_str::<Config>(yaml).unwrap();
+        let global = config("mode: session\nwindow_placement: rightmost\n");
+
+        let merged = global.clone().merge(Config::default());
+        assert_eq!(merged.mode, global.mode);
+        assert_eq!(merged.window_placement, global.window_placement);
+
+        let project = config("mode: window\nwindow_placement: after_current\n");
+        let merged = global.merge(project.clone());
+        assert_eq!(merged.mode, project.mode);
+        assert_eq!(merged.window_placement, project.window_placement);
+    }
+
+    #[test]
+    fn sandbox_scalars_prefer_project_and_inherit_global() {
+        let config = |yaml: &str| serde_yaml::from_str::<Config>(yaml).unwrap();
+        let global = config(
+            "sandbox: { enabled: true, backend: lima, target: all, image: global, toolchain: devbox }",
+        )
+        .sandbox;
+        let project = config(
+            "sandbox: { enabled: false, backend: container, target: agent, image: project, toolchain: flake }",
+        )
+        .sandbox;
+        let merge = |global: &SandboxConfig, project: &SandboxConfig| {
+            let layer = |sandbox: &SandboxConfig| Config {
+                sandbox: sandbox.clone(),
+                ..Default::default()
+            };
+            serde_json::to_value(layer(global).merge(layer(project)).sandbox).unwrap()
+        };
+        let expected = |sandbox: &SandboxConfig| serde_json::to_value(sandbox).unwrap();
+
+        assert_eq!(merge(&global, &project), expected(&project));
+        assert_eq!(merge(&global, &SandboxConfig::default()), expected(&global));
     }
 
     #[test]
