@@ -106,13 +106,6 @@ impl LimaInstance {
     }
 }
 
-/// Ensure a Lima VM is running for the given worktree.
-///
-/// Checks the VM state and boots it if necessary, showing a spinner with
-/// streaming limactl output in the user's terminal. Should be called from
-/// the main process BEFORE creating tmux panes.
-///
-/// Returns the VM name for use by `wrap_for_lima()`.
 fn acknowledge_reduced_git_isolation(config: &Config, vm_name: &str) -> Result<()> {
     use std::io::{IsTerminal, Write};
 
@@ -179,6 +172,26 @@ fn acknowledge_reduced_git_isolation(config: &Config, vm_name: &str) -> Result<(
     Ok(())
 }
 
+/// Run `cmd` to start `vm_name`, streaming its output under a spinner titled
+/// `msg`. Fails with `failure` unless the VM ends up running.
+fn start_vm(vm_name: &str, msg: &str, cmd: Command, failure: &str) -> Result<()> {
+    let start = std::time::Instant::now();
+    let started = crate::spinner::with_streaming_command_formatted(msg, cmd, move |line| {
+        super::log_format::format_lima_log_line(line, &start)
+    });
+    // Another process may have started the VM first, so re-check its state
+    // before failing.
+    if started.is_err() && !matches!(check_vm_state(vm_name)?, VmState::Running) {
+        bail!("{failure} '{vm_name}'");
+    }
+    Ok(())
+}
+
+/// Ensure a Lima VM is running for the given worktree and return its name.
+///
+/// Checks the VM state and boots it if necessary, showing a spinner with
+/// streaming limactl output in the user's terminal. Should be called from
+/// the main process BEFORE creating tmux panes.
 pub fn ensure_vm_running(config: &Config, worktree_path: &Path) -> Result<String> {
     if !LimaInstance::is_lima_available() {
         bail!(
@@ -195,36 +208,21 @@ pub fn ensure_vm_running(config: &Config, worktree_path: &Path) -> Result<String
     debug!(vm_name = %vm_name, "checking Lima VM state");
     let vm_state = check_vm_state(&vm_name)?;
 
+    if !matches!(vm_state, VmState::NotFound) && config.sandbox.lima.provision_script().is_some() {
+        info!(vm_name = %vm_name, "custom provision script only runs on first VM creation; recreate VM to apply changes");
+    }
+
     match vm_state {
         VmState::Running => {
             debug!(vm_name = %vm_name, "Lima VM already running");
-            if config.sandbox.lima.provision_script().is_some() {
-                info!(vm_name = %vm_name, "custom provision script only runs on first VM creation; recreate VM to apply changes");
-            }
         }
         VmState::Stopped => {
             info!(vm_name = %vm_name, "starting stopped Lima VM");
-            if config.sandbox.lima.provision_script().is_some() {
-                info!(vm_name = %vm_name, "custom provision script only runs on first VM creation; recreate VM to apply changes");
-            }
             let msg = format!("Starting Lima VM {}", vm_name);
             let mut cmd = Command::new("limactl");
             cmd.args(["start", "--tty=false", "--progress", &vm_name]);
 
-            let start = std::time::Instant::now();
-            match crate::spinner::with_streaming_command_formatted(&msg, cmd, move |line| {
-                super::log_format::format_lima_log_line(line, &start)
-            }) {
-                Ok(()) => {}
-                Err(_) => {
-                    // Race condition: another process may have started the VM.
-                    // Re-check state before failing.
-                    if matches!(check_vm_state(&vm_name)?, VmState::Running) {
-                        return Ok(vm_name);
-                    }
-                    bail!("Failed to start Lima VM '{}'", vm_name);
-                }
-            }
+            start_vm(&vm_name, &msg, cmd, "Failed to start Lima VM")?;
         }
         VmState::NotFound => {
             info!(vm_name = %vm_name, "creating new Lima VM");
@@ -279,20 +277,7 @@ pub fn ensure_vm_running(config: &Config, worktree_path: &Path) -> Result<String
                 &config_path.to_string_lossy(),
             ]);
 
-            let start = std::time::Instant::now();
-            match crate::spinner::with_streaming_command_formatted(&msg, cmd, move |line| {
-                super::log_format::format_lima_log_line(line, &start)
-            }) {
-                Ok(()) => {}
-                Err(_) => {
-                    // Race condition: another process may have created the VM.
-                    // Re-check state before failing.
-                    if matches!(check_vm_state(&vm_name)?, VmState::Running) {
-                        return Ok(vm_name);
-                    }
-                    bail!("Failed to create Lima VM '{}'", vm_name);
-                }
-            }
+            start_vm(&vm_name, &msg, cmd, "Failed to create Lima VM")?;
         }
     }
 
