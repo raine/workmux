@@ -163,16 +163,13 @@ fn calc_worktrees_dir(project_root: &Path) -> Result<PathBuf> {
     Ok(worktrees_dir)
 }
 
-/// Get the host-side state directory for a Lima VM.
-/// Uses XDG state dir: $XDG_STATE_HOME/workmux/lima/<vm_name>/
-fn lima_state_dir(vm_name: &str) -> Result<PathBuf> {
-    lima_state_dir_with_root(vm_name, None)
-}
-
+/// Get the host-side state directory for a Lima VM, creating it if missing.
+/// Uses `<state_root>/lima/<vm_name>/`, where the root defaults to
+/// `$XDG_STATE_HOME/workmux`.
 fn lima_state_dir_with_root(vm_name: &str, state_root: Option<&Path>) -> Result<PathBuf> {
     let state_dir = match state_root {
         Some(root) => root.join("lima").join(vm_name),
-        None => crate::xdg::state_dir()?.join("lima").join(vm_name),
+        None => lima_state_dir_path(vm_name)?,
     };
     std::fs::create_dir_all(&state_dir)?;
     Ok(state_dir)
@@ -188,13 +185,13 @@ pub(crate) fn lima_state_dir_path(vm_name: &str) -> Result<PathBuf> {
 /// skips the onboarding flow. Only writes when the destination doesn't
 /// exist (if_missing policy). Each VM evolves its own copy independently.
 pub(crate) fn seed_claude_json(vm_name: &str) -> Result<()> {
-    let state_dir = lima_state_dir(vm_name)?;
+    seed_claude_json_in(&lima_state_dir_with_root(vm_name, None)?)
+}
+
+fn seed_claude_json_in(state_dir: &Path) -> Result<()> {
     let dest = state_dir.join(".claude.json");
     if !dest.exists() {
-        std::fs::write(
-            &dest,
-            r#"{"hasCompletedOnboarding":true,"bypassPermissionsModeAccepted":true}"#,
-        )?;
+        std::fs::write(&dest, crate::sandbox::CLAUDE_ONBOARDING_JSON)?;
     }
     Ok(())
 }
@@ -294,11 +291,14 @@ fn generate_mounts_with_state_root(
         }
     }
 
+    let guest_home = lima_guest_home();
+
     // Mount agent config directory
     if let Some(auth_dir) = config.sandbox.resolved_agent_config_dir(agent)
         && let Some(guest_subpath) = agent_config_guest_subpath(agent)
     {
-        let guest_path = lima_guest_home()
+        let guest_path = guest_home
+            .as_ref()
             .map(|h| h.join(guest_subpath))
             .unwrap_or_else(|| auth_dir.clone());
         mounts.push(Mount {
@@ -328,7 +328,8 @@ fn generate_mounts_with_state_root(
         && let Some(cfg_dir) = crate::agent_setup::opencode::opencode_config_dir()
         && cfg_dir.is_dir()
     {
-        let guest_path = lima_guest_home()
+        let guest_path = guest_home
+            .as_ref()
             .map(|h| h.join(".config/opencode"))
             .unwrap_or_else(|| cfg_dir.clone());
         mounts.push(Mount {
@@ -340,7 +341,8 @@ fn generate_mounts_with_state_root(
 
     // Mount per-VM state directory for workmux state
     if let Ok(state_dir) = lima_state_dir_with_root(vm_name, state_root) {
-        let guest_path = lima_guest_home()
+        let guest_path = guest_home
+            .as_ref()
             .map(|h| h.join(".workmux-state"))
             .unwrap_or_else(|| state_dir.clone());
         mounts.push(Mount {
@@ -424,44 +426,24 @@ mod tests {
     #[test]
     fn test_seed_claude_json_writes_onboarding_config() {
         let tmp = tempfile::tempdir().unwrap();
-        let state_dir = tmp.path().join("state");
-        std::fs::create_dir_all(&state_dir).unwrap();
-        let dest = state_dir.join(".claude.json");
+        seed_claude_json_in(tmp.path()).unwrap();
 
-        assert!(!dest.exists());
-        std::fs::write(
-            &dest,
-            r#"{"hasCompletedOnboarding":true,"bypassPermissionsModeAccepted":true}"#,
-        )
-        .unwrap();
-        assert!(dest.exists());
-
-        let contents: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&dest).unwrap()).unwrap();
-        assert_eq!(contents["hasCompletedOnboarding"], true);
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join(".claude.json")).unwrap(),
+            r#"{"hasCompletedOnboarding":true,"bypassPermissionsModeAccepted":true}"#
+        );
     }
 
     #[test]
     fn test_seed_claude_json_does_not_overwrite() {
         let tmp = tempfile::tempdir().unwrap();
-        let state_dir = tmp.path().join("state");
-        std::fs::create_dir_all(&state_dir).unwrap();
+        let dest = tmp.path().join(".claude.json");
+        let existing = r#"{"hasCompletedOnboarding":true,"tips_shown":10}"#;
+        std::fs::write(&dest, existing).unwrap();
 
-        let dest = state_dir.join(".claude.json");
-        std::fs::write(&dest, r#"{"hasCompletedOnboarding":true,"tips_shown":10}"#).unwrap();
+        seed_claude_json_in(tmp.path()).unwrap();
 
-        // if_missing policy: don't overwrite
-        if !dest.exists() {
-            std::fs::write(
-                &dest,
-                r#"{"hasCompletedOnboarding":true,"bypassPermissionsModeAccepted":true}"#,
-            )
-            .unwrap();
-        }
-
-        let contents: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&dest).unwrap()).unwrap();
-        assert_eq!(contents["tips_shown"], 10);
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), existing);
     }
 
     #[test]
