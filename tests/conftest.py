@@ -206,6 +206,8 @@ class MuxEnvironment(ABC):
         for key in list(self.env):
             if key in AGENT_CONFIG_ENV_VARS or key.startswith("WORKMUX_"):
                 del self.env[key]
+        # Without this, workmux asks its interactive setup questions in test panes.
+        self.env["WORKMUX_TEST"] = "1"
         self.env["PATH"] = f"{self.fake_bin_dir}:{self.env.get('PATH', '')}"
         self.env["TMPDIR"] = str(self.tmp_path)
         self.env["HOME"] = str(self.home_path)
