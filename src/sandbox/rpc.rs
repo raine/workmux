@@ -10,13 +10,12 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use tracing::{debug, info, warn};
 
 use crate::config::Config;
 use crate::multiplexer::{AgentStatus, Multiplexer};
-use crate::sandbox::accept::AcceptErrors;
+use crate::sandbox::accept::{AcceptErrors, ConnectionLimit};
 use crate::sandbox::constant_time::constant_time_eq;
 
 // ── Protocol types ──────────────────────────────────────────────────────
@@ -259,6 +258,11 @@ pub struct RpcContext {
     pub node: Option<NodeWorkspace>,
 }
 
+/// Max concurrent RPC connections. One sandbox session typically uses a
+/// single connection, so 16 is generous while still preventing thread
+/// exhaustion from malicious connection floods.
+const MAX_CONNECTIONS: usize = 16;
+
 /// TCP RPC server that accepts guest connections.
 pub struct RpcServer {
     listener: TcpListener,
@@ -291,31 +295,34 @@ impl RpcServer {
 
     /// Spawn a background thread that accepts connections and dispatches handlers.
     pub fn spawn(self, ctx: Arc<RpcContext>) -> thread::JoinHandle<()> {
-        /// Max concurrent RPC connections. One sandbox session typically uses a
-        /// single connection, so 16 is generous while still preventing thread
-        /// exhaustion from malicious connection floods.
-        const MAX_CONNECTIONS: usize = 16;
+        self.serve(move |stream| {
+            if let Err(e) = handle_connection(stream, &ctx) {
+                debug!(error = %e, "RPC connection ended");
+            }
+        })
+    }
 
-        let active = Arc::new(AtomicUsize::new(0));
+    /// Run `handle` on its own thread for each connection within the limit.
+    fn serve(self, handle: impl Fn(TcpStream) + Send + Sync + 'static) -> thread::JoinHandle<()> {
+        let handle = Arc::new(handle);
+        let limit = ConnectionLimit::new(MAX_CONNECTIONS);
         thread::spawn(move || {
             let mut accept_errors = AcceptErrors::new("RPC");
             for stream in self.listener.incoming() {
                 match stream {
                     Ok(stream) => {
-                        let current = active.load(Ordering::Relaxed);
-                        if current >= MAX_CONNECTIONS {
-                            warn!(current, "RPC connection limit reached, dropping");
-                            drop(stream);
-                            continue;
-                        }
-                        active.fetch_add(1, Ordering::Relaxed);
-                        let ctx = Arc::clone(&ctx);
-                        let active = Arc::clone(&active);
-                        thread::spawn(move || {
-                            if let Err(e) = handle_connection(stream, &ctx) {
-                                debug!(error = %e, "RPC connection ended");
+                        let permit = match limit.try_acquire() {
+                            Ok(permit) => permit,
+                            Err(current) => {
+                                warn!(current, "RPC connection limit reached, dropping");
+                                drop(stream);
+                                continue;
                             }
-                            active.fetch_sub(1, Ordering::Relaxed);
+                        };
+                        let handle = Arc::clone(&handle);
+                        thread::spawn(move || {
+                            let _permit = permit;
+                            handle(stream);
                         });
                     }
                     Err(e) => {
@@ -1448,6 +1455,34 @@ mod tests {
             RpcResponse::Ok => {}
             other => panic!("Expected Ok, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn panicking_handlers_release_their_connection_slots() {
+        use std::io::Read;
+
+        let server = RpcServer::bind_to(std::net::Ipv4Addr::LOCALHOST.into()).unwrap();
+        let port = server.port();
+        let _handle = server.serve(|mut stream| {
+            let mut request = [0];
+            stream.read_exact(&mut request).unwrap();
+            assert_ne!(request[0], b'p', "test panic");
+            stream.write_all(b"ok").unwrap();
+        });
+        let request = |byte: u8| {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            stream.write_all(&[byte]).unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).map(|_| response)
+        };
+
+        for _ in 0..MAX_CONNECTIONS {
+            assert_eq!(request(b'p').unwrap(), "");
+        }
+        assert_eq!(request(b'x').unwrap(), "ok");
     }
 
     #[test]
