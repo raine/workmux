@@ -1,0 +1,34 @@
+name: Discussion spam
+
+on:
+  discussion_comment:
+    types: [created]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  discussions: write
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: discussion-spam
+  cancel-in-progress: false
+
+jobs:
+  moderate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require the blocking token
+        env:
+          BLOCK_TOKEN: ${{ secrets.BLOCK_TOKEN }}
+        run: test -n "$BLOCK_TOKEN" || { echo "::error::BLOCK_TOKEN secret is not set"; exit 1; }
+
+      - name: Delete spam comments and block their authors
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BLOCK_TOKEN: ${{ secrets.BLOCK_TOKEN }}
+        run: scripts/block-discussion-spam

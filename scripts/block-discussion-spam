@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Deletes discussion comments by accounts that farm GitHub's answer badge, and
+# blocks the accounts. A comment counts as spam when its author has no relation
+# to the repository (no commits, issues, pull requests or star, and not the
+# discussion's author) and recently commented on other people's discussions in
+# several other repositories.
+#
+# Usage: scripts/block-discussion-spam [--dry-run]
+#
+# Environment variables:
+#   GH_TOKEN     Reads the repository and deletes comments (discussions: write)
+#   BLOCK_TOKEN  Personal token of the account that blocks, with the "Block
+#                another user" permission. Defaults to gh's own credentials.
+
+readonly owner="raine"
+readonly name="workmux"
+readonly repo="$owner/$name"
+readonly min_repos=3
+readonly activity_days=30
+readonly scan_days=7
+
+dry_run=false
+stargazers=""
+
+log() {
+  printf '%s\n' "$*"
+}
+
+# Runs gh as the account that blocks.
+personal_gh() {
+  if [[ -n "${BLOCK_TOKEN:-}" ]]; then
+    GH_TOKEN="$BLOCK_TOKEN" gh "$@"
+  else
+    gh "$@"
+  fi
+}
+
+# Prints recent comments by unaffiliated users as one JSON object per line.
+candidate_comments() {
+  # shellcheck disable=SC2016
+  gh api graphql -f owner="$owner" -f name="$name" -f query='
+    fragment comment on DiscussionComment {
+      id url body createdAt authorAssociation author { __typename login }
+    }
+    query($owner: String!, $name: String!) {
+      repository(owner: $owner, name: $name) {
+        discussions(first: 20, orderBy: {field: UPDATED_AT, direction: DESC}) {
+          nodes {
+            author { login }
+            comments(last: 50) {
+              nodes { ...comment replies(last: 20) { nodes { ...comment } } }
+            }
+          }
+        }
+      }
+    }' | jq -c --argjson days "$scan_days" '
+      .data.repository.discussions.nodes[]
+      | .author.login as $asker
+      | .comments.nodes[]
+      | (del(.replies), .replies.nodes[])
+      | select(.author.__typename == "User" and .author.login != $asker)
+      | select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR") | not)
+      | select((.createdAt | fromdate) > now - $days * 86400)
+      | {login: .author.login, id, url, createdAt, body}'
+}
+
+# Prints how many other repositories the user recently commented in, on
+# discussions started by someone else. gh exits with an error when some of the
+# comments are not visible to the token, but still prints the ones that are.
+other_repo_count() {
+  local response
+  # shellcheck disable=SC2016
+  response=$(personal_gh api graphql -f login="$1" -f query='
+    query($login: String!) {
+      user(login: $login) {
+        repositoryDiscussionComments(last: 100) {
+          nodes {
+            createdAt
+            discussion { author { login } repository { nameWithOwner owner { login } } }
+          }
+        }
+      }
+    }') || true
+  jq --arg login "$1" --arg repo "$repo" --argjson days "$activity_days" '
+      [ .data.user.repositoryDiscussionComments.nodes[]
+        | select(. != null and .discussion != null)
+        | select((.createdAt | fromdate) > now - $days * 86400)
+        | .discussion
+        | select(.author.login != $login)
+        | .repository
+        | select(.owner.login != $login and .nameWithOwner != $repo)
+        | .nameWithOwner
+      ] | unique | length' <<<"$response"
+}
+
+# Prints yes or no.
+has_opened_issue_or_pr() {
+  gh api "repos/$repo/issues?creator=$1&state=all&per_page=1" \
+    --jq 'if length > 0 then "yes" else "no" end'
+}
+
+moderate_user() {
+  local login=$1 comments=$2 count opened id
+
+  count=$(other_repo_count "$login") || return 1
+  [[ "$count" =~ ^[0-9]+$ ]] || return 1
+  ((count >= min_repos)) || return 0
+
+  opened=$(has_opened_issue_or_pr "$login") || return 1
+  [[ "$opened" == no ]] || return 0
+
+  if [[ -z "$stargazers" ]]; then
+    stargazers=$(gh api --paginate "repos/$repo/stargazers?per_page=100" --jq '.[].login') || {
+      stargazers=""
+      return 1
+    }
+  fi
+  if grep -qixF -- "$login" <<<"$stargazers"; then
+    return 0
+  fi
+
+  if [[ "$dry_run" == true ]]; then
+    log "would block $login ($count other repos): $(jq -r .url <<<"$comments" | paste -sd ' ' -)"
+    return 0
+  fi
+
+  # Blocking comes first: a comment that is still there gets retried by the
+  # next scan, but nothing would retry a failed block once it is gone.
+  personal_gh api --silent --method PUT "user/blocks/$login" \
+    || personal_gh api --silent "user/blocks/$login" || return 1
+  log "blocked $login ($count other repos)"
+
+  while IFS= read -r id; do
+    # shellcheck disable=SC2016
+    gh api graphql --silent -f id="$id" -f query='
+      mutation($id: ID!) { deleteDiscussionComment(input: {id: $id}) { clientMutationId } }' \
+      || return 1
+    log "deleted comment $id by $login"
+  done < <(jq -r .id <<<"$comments")
+}
+
+main() {
+  local candidates logins login failed=0
+
+  case "${1:-}" in
+    "") ;;
+    --dry-run) dry_run=true ;;
+    *) printf 'Usage: %s [--dry-run]\n' "$0" >&2; exit 2 ;;
+  esac
+
+  candidates=$(candidate_comments) || { log "scan failed"; exit 1; }
+  logins=$(jq -r .login <<<"$candidates" | sort -u)
+
+  for login in $logins; do
+    moderate_user "$login" "$(jq -c --arg l "$login" 'select(.login == $l)' <<<"$candidates")" \
+      || { log "failed to moderate $login"; failed=1; }
+  done
+  exit "$failed"
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi
