@@ -3,6 +3,10 @@ name: Discussion spam
 on:
   discussion_comment:
     types: [created]
+  # An account's first comments look harmless. Rescanning catches it once it has
+  # commented in enough other repositories.
+  schedule:
+    - cron: '17 * * * *'
   workflow_dispatch:
 
 permissions:
