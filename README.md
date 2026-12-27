@@ -41,9 +41,8 @@ quick overview.
 > *"Build on your terminal setup instead of yet another agentic GUI that won't
 > exist next year."*
 >
-> — me, a few paragraphs below
 >
-> Well, turns out that I've now moved on from tmux after 15 years and I don't
+> Well, I've now moved on from tmux after 15 years and I don't
 > use workmux anymore.
 >
 > I've been recently building [Chasm](https://github.com/raine/chasm), a native,
