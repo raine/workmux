@@ -22,7 +22,6 @@ readonly activity_days=30
 readonly scan_days=7
 
 dry_run=false
-stargazers=""
 
 log() {
   printf '%s\n' "$*"
@@ -102,7 +101,7 @@ has_opened_issue_or_pr() {
 }
 
 moderate_user() {
-  local login=$1 comments=$2 count opened id
+  local login=$1 comments=$2 count opened starred id
 
   count=$(other_repo_count "$login") || return 1
   [[ "$count" =~ ^[0-9]+$ ]] || return 1
@@ -111,13 +110,10 @@ moderate_user() {
   opened=$(has_opened_issue_or_pr "$login") || return 1
   [[ "$opened" == no ]] || return 0
 
-  if [[ -z "$stargazers" ]]; then
-    stargazers=$(gh api --paginate "repos/$repo/stargazers?per_page=100" --jq '.[].login') || {
-      stargazers=""
-      return 1
-    }
-  fi
-  if grep -qixF -- "$login" <<<"$stargazers"; then
+  # The user's own list is public, while listing a repository's stargazers needs
+  # write access to its contents.
+  starred=$(gh api --paginate "users/$login/starred?per_page=100" --jq '.[].full_name') || return 1
+  if grep -qixF -- "$repo" <<<"$starred"; then
     return 0
   fi
 
