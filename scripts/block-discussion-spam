@@ -17,7 +17,7 @@ set -euo pipefail
 readonly owner="raine"
 readonly name="workmux"
 readonly repo="$owner/$name"
-readonly min_repos=3
+readonly min_repos=2
 readonly activity_days=30
 readonly scan_days=7
 
