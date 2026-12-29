@@ -248,10 +248,14 @@ def test_done_status_acknowledges_focused_pane_and_waits_for_background_focus(
 
 
 @pytest.mark.tmux_only
+@pytest.mark.parametrize("background", [False, True])
 def test_set_window_status_without_tmux_env_uses_process_ancestry(
-    mux_server: TmuxEnvironment, workmux_exe_path: Path, mux_repo_path: Path
+    mux_server: TmuxEnvironment,
+    workmux_exe_path: Path,
+    mux_repo_path: Path,
+    background: bool,
 ):
-    """A hook descending from a pane can recover its exact pane without tmux env."""
+    """A pane can be identified by ancestry and updated later by a detached hook."""
     env = mux_server
     branch_name = "feature-status-no-tmux-env"
     window_name = get_window_name(branch_name)
@@ -279,9 +283,10 @@ def test_set_window_status_without_tmux_env_uses_process_ancestry(
     release_fifo = env.tmp_path / "status-no-tmux-env-release"
     os.mkfifo(release_fifo)
     worktree_path = get_worktree_path(mux_repo_path, branch_name)
-    hook_input = json.dumps({"session_id": "session-without-tmux-env"})
+    session_id = "session-without-tmux-env"
+    hook_input = json.dumps({"session_id": session_id})
     command = (
-        "unset TMUX TMUX_PANE; "
+        "unset TMUX TMUX_PANE CLAUDE_JOB_DIR; "
         f"cd {shlex.quote(str(worktree_path))} && "
         f"printf %s {shlex.quote(hook_input)} | "
         f"{shlex.quote(str(workmux_exe_path))} set-window-status working; "
@@ -310,12 +315,33 @@ def test_set_window_status_without_tmux_env_uses_process_ancestry(
     assert state["pane_key"]["instance"] == str(env.socket_path)
     assert state["workdir"] == str(worktree_path)
     assert state["status"] == "working"
-    assert state["agent_session_id"] == "session-without-tmux-env"
+    assert state["agent_session_id"] == session_id
 
     host_env = env.env.copy()
     host_env.pop("TMUX", None)
     host_env.pop("TMUX_PANE", None)
+    host_env.pop("CLAUDE_JOB_DIR", None)
     host_env["WORKMUX_BACKEND"] = "tmux"
+    if background:
+        # The daemon is not a descendant of any pane and uses a new session id.
+        new_session = "background-job"
+        (env.tmp_path / f"{session_id}.jsonl").write_text(
+            json.dumps(
+                {
+                    "type": "continued-in",
+                    "sessionId": session_id,
+                    "continuedInSessionId": new_session,
+                }
+            )
+            + "\n"
+        )
+        transcript = env.tmp_path / f"{new_session}.jsonl"
+        transcript.touch()
+        host_env["CLAUDE_JOB_DIR"] = str(env.tmp_path / "job")
+        session_id = new_session
+        hook_input = json.dumps(
+            {"session_id": session_id, "transcript_path": str(transcript)}
+        )
     result = subprocess.run(
         [str(workmux_exe_path), "set-window-status", "done"],
         cwd=worktree_path,
@@ -326,7 +352,9 @@ def test_set_window_status_without_tmux_env_uses_process_ancestry(
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert read_agent_state(list_agent_state_files(env)[0])["status"] == "done"
+    state = read_agent_state(list_agent_state_files(env)[0])
+    assert state["status"] == "done"
+    assert state["agent_session_id"] == session_id
     release_fifo.write_text("release\n")
 
 

@@ -266,8 +266,8 @@ fn run_for_status_target(
     }
 
     // A status update requires identity tied to a live pane. Hooks can lose
-    // multiplexer variables, so tmux additionally accepts an exact agent
-    // session binding or process ancestry with agent-specific ownership checks.
+    // multiplexer variables, so tmux also checks the agent session, process
+    // ancestry and, for Claude background jobs, transcript continuations.
     for backend in status_backend_candidates() {
         let mux = create_backend(backend);
         if let Some(pane_id) = resolve_status_pane_id(&*mux, hook) {
@@ -588,64 +588,53 @@ fn resolve_status_pane_id(mux: &dyn Multiplexer, hook: Option<&HookInput>) -> Op
     }
 
     let parents = process_parent_snapshot().ok()?;
-    let pane_id = select_pane_for_process_ancestry(&live_panes, &parents, std::process::id())?;
+    let pane_id = select_pane_for_process_ancestry(&live_panes, &parents, std::process::id());
     if !claude_background_hook() {
-        return Some(pane_id);
+        return pane_id;
     }
 
-    // Claude background workers share their supervisor's process ancestry.
-    // Only a transcript continuation proves that the worker is attached to
-    // the pane rather than an unrelated background session.
-    let hook = hook?;
-    continuation_owns_ancestry_pane(
+    // Claude's daemon may outlive the pane that started it. Without an
+    // ancestor pane, require a unique live match for the continuation.
+    select_pane_for_background_hook(
         &agents,
         &live_panes,
         mux.name(),
         &instance,
-        &pane_id,
-        hook,
+        pane_id.as_deref(),
+        hook?,
         server_boot_id.as_deref(),
     )
-    .then_some(pane_id)
 }
 
 fn claude_background_hook() -> bool {
     std::env::var_os("CLAUDE_JOB_DIR").is_some_and(|value| !value.is_empty())
 }
 
-fn continuation_owns_ancestry_pane(
+fn select_pane_for_background_hook(
     agents: &[AgentState],
     live_panes: &HashMap<String, LivePaneInfo>,
     backend: &str,
     instance: &str,
-    pane_id: &str,
+    ancestry_pane: Option<&str>,
     hook: &HookInput,
     server_boot_id: Option<&str>,
-) -> bool {
-    let Some(new_session_id) = hook.session_id() else {
-        return false;
-    };
-    let Some(transcript_path) = hook.transcript_path() else {
-        return false;
-    };
-    let Some(agent) = agents.iter().find(|agent| {
-        agent.pane_key.backend == backend
-            && agent.pane_key.instance == instance
-            && agent.pane_key.pane_id == pane_id
-            && server_boot_id.is_some_and(|live| agent.boot_id.as_deref() == Some(live))
-            && live_panes.get(pane_id).is_some_and(|pane| {
-                agent.pane_pid != 0
-                    && pane.pid == Some(agent.pane_pid)
-                    && pane.current_command.as_deref() == Some(agent.command.as_str())
-            })
-    }) else {
-        return false;
-    };
-    let Some(previous_session_id) = agent.agent_session_id.as_deref() else {
-        return false;
-    };
-
-    transcript_records_continuation(transcript_path, previous_session_id, new_session_id)
+) -> Option<String> {
+    let new_session_id = hook.session_id()?;
+    let transcript_path = hook.transcript_path()?;
+    select_live_agent_pane(
+        agents,
+        live_panes,
+        backend,
+        instance,
+        server_boot_id,
+        |pane_id, session_id| match ancestry_pane {
+            Some(id) if id != pane_id => false,
+            // A unique exact match already returned. Count duplicate bindings
+            // too, so a continuation cannot claim a third pane by itself.
+            None if session_id == new_session_id => true,
+            _ => transcript_records_continuation(transcript_path, session_id, new_session_id),
+        },
+    )
 }
 
 fn transcript_records_continuation(
@@ -760,16 +749,38 @@ fn select_pane_for_agent_session(
     agent_session_id: &str,
     server_boot_id: Option<&str>,
 ) -> Option<String> {
+    select_live_agent_pane(
+        agents,
+        live_panes,
+        backend,
+        instance,
+        server_boot_id,
+        |_, session_id| session_id == agent_session_id,
+    )
+}
+
+fn select_live_agent_pane(
+    agents: &[AgentState],
+    live_panes: &HashMap<String, LivePaneInfo>,
+    backend: &str,
+    instance: &str,
+    server_boot_id: Option<&str>,
+    matches: impl Fn(&str, &str) -> bool,
+) -> Option<String> {
+    let boot_id = server_boot_id?;
     let mut candidates = agents.iter().filter(|agent| {
         agent.pane_key.backend == backend
             && agent.pane_key.instance == instance
-            && agent.agent_session_id.as_deref() == Some(agent_session_id)
-            && server_boot_id.is_some_and(|live| agent.boot_id.as_deref() == Some(live))
+            && agent.boot_id.as_deref() == Some(boot_id)
             && live_panes.get(&agent.pane_key.pane_id).is_some_and(|pane| {
                 agent.pane_pid != 0
                     && pane.pid == Some(agent.pane_pid)
                     && pane.current_command.as_deref() == Some(agent.command.as_str())
             })
+            && agent
+                .agent_session_id
+                .as_deref()
+                .is_some_and(|session_id| matches(&agent.pane_key.pane_id, session_id))
     });
     let pane_id = candidates.next()?.pane_key.pane_id.clone();
     candidates.next().is_none().then_some(pane_id)
@@ -1467,7 +1478,7 @@ mod tests {
     }
 
     #[test]
-    fn ancestry_candidate_requires_continuation_for_background_hook() {
+    fn background_continuation_requires_one_live_pane_and_respects_ancestry() {
         let dir = tempfile::tempdir().unwrap();
         let old_transcript = dir.path().join("session-old.jsonl");
         let new_transcript = dir.path().join("session-new.jsonl");
@@ -1481,8 +1492,15 @@ mod tests {
         .unwrap();
         std::fs::write(&new_transcript, "").unwrap();
 
-        let agents = vec![agent_state("%1", 100, "session-old")];
-        let panes = HashMap::from([("%1".to_string(), live_pane(100, "claude"))]);
+        let agents = [
+            agent_state("%1", 100, "session-old"),
+            agent_state("%2", 200, "session-old"),
+        ];
+        let panes = HashMap::from([
+            ("%1".to_string(), live_pane(100, "claude")),
+            ("%2".to_string(), live_pane(200, "claude")),
+            ("%3".to_string(), live_pane(300, "claude")),
+        ]);
         let hook = HookInput {
             session_id: Some("session-new".to_string()),
             transcript_path: Some(new_transcript.display().to_string()),
@@ -1492,15 +1510,34 @@ mod tests {
             initial_prompt: None,
         };
 
-        assert!(continuation_owns_ancestry_pane(
-            &agents,
-            &panes,
-            "tmux",
-            "default",
-            "%1",
-            &hook,
-            Some("boot-1"),
-        ));
+        let resolve = |agents: &[AgentState], pane, hook: &HookInput| {
+            select_pane_for_background_hook(
+                agents,
+                &panes,
+                "tmux",
+                "default",
+                pane,
+                hook,
+                Some("boot-1"),
+            )
+        };
+        assert_eq!(resolve(&agents, Some("%1"), &hook).as_deref(), Some("%1"));
+        assert_eq!(resolve(&agents[..1], Some("%2"), &hook), None);
+        assert_eq!(resolve(&agents[..1], None, &hook).as_deref(), Some("%1"));
+        assert_eq!(resolve(&agents, None, &hook), None);
+        let stale = agent_state("%1", 999, "session-old");
+        assert_eq!(resolve(&[stale], None, &hook), None);
+
+        let ambiguous = [
+            agent_state("%1", 100, "session-old"),
+            agent_state("%2", 200, "session-new"),
+            agent_state("%3", 300, "session-new"),
+        ];
+        assert_eq!(resolve(&ambiguous, None, &hook), None);
+        assert_eq!(
+            resolve(&ambiguous, Some("%1"), &hook).as_deref(),
+            Some("%1")
+        );
 
         let unrelated = HookInput {
             session_id: Some("unrelated-session".to_string()),
@@ -1515,15 +1552,8 @@ mod tests {
             subagent_type: None,
             initial_prompt: None,
         };
-        assert!(!continuation_owns_ancestry_pane(
-            &agents,
-            &panes,
-            "tmux",
-            "default",
-            "%1",
-            &unrelated,
-            Some("boot-1"),
-        ));
+        assert_eq!(resolve(&agents, Some("%1"), &unrelated), None);
+        assert_eq!(resolve(&agents[..1], None, &unrelated), None);
     }
 
     #[test]
