@@ -4,8 +4,8 @@ set -euo pipefail
 # Deletes discussion comments by accounts that farm GitHub's answer badge, and
 # blocks the accounts. A comment counts as spam when its author has no relation
 # to the repository (no commits, issues, pull requests or star, and not the
-# discussion's author) and recently commented on other people's discussions in
-# several other repositories.
+# discussion's author) and recently commented on other people's discussions
+# either in several other repositories, or in two repositories within minutes.
 #
 # Usage: scripts/block-discussion-spam [--dry-run]
 #
@@ -18,6 +18,7 @@ readonly owner="raine"
 readonly name="workmux"
 readonly repo="$owner/$name"
 readonly min_repos=2
+readonly burst_seconds=300
 readonly activity_days=30
 readonly scan_days=7
 
@@ -65,10 +66,12 @@ candidate_comments() {
       | {login: .author.login, id, url, createdAt, body}'
 }
 
-# Prints how many other repositories the user recently commented in, on
-# discussions started by someone else. gh exits with an error when some of the
-# comments are not visible to the token, but still prints the ones that are.
-other_repo_count() {
+# Prints two numbers about the user's recent comments on discussions started by
+# someone else: how many other repositories they are in, and the shortest time in
+# seconds between comments in two different repositories, this one included (-1
+# if there is only one repository). gh exits with an error when some comments
+# are not visible to the token, but still prints the ones that are.
+recent_activity() {
   local response
   # shellcheck disable=SC2016
   response=$(personal_gh api graphql -f login="$1" -f query='
@@ -82,16 +85,18 @@ other_repo_count() {
         }
       }
     }') || true
-  jq --arg login "$1" --arg repo "$repo" --argjson days "$activity_days" '
-      [ .data.user.repositoryDiscussionComments.nodes[]
-        | select(. != null and .discussion != null)
-        | select((.createdAt | fromdate) > now - $days * 86400)
-        | .discussion
-        | select(.author.login != $login)
-        | .repository
-        | select(.owner.login != $login and .nameWithOwner != $repo)
-        | .nameWithOwner
-      ] | unique | length' <<<"$response"
+  jq -r --arg login "$1" --arg repo "$repo" --argjson days "$activity_days" '
+    [ .data.user.repositoryDiscussionComments.nodes[]
+      | select(. != null and .discussion != null)
+      | {time: (.createdAt | fromdate), author: .discussion.author.login}
+        + (.discussion.repository | {name: .nameWithOwner, owner: .owner.login})
+      | select(.time > now - $days * 86400)
+      | select(.author != $login and .owner != $login)
+    ] | sort_by(.time)
+    | (map(.name | select(. != $repo)) | unique | length) as $repos
+    | [ .[:-1], .[1:] ] | transpose
+    | map(select(.[0].name != .[1].name) | .[1].time - .[0].time)
+    | "\($repos) \(min // -1)"' <<<"$response"
 }
 
 # Prints yes or no.
@@ -101,11 +106,18 @@ has_opened_issue_or_pr() {
 }
 
 moderate_user() {
-  local login=$1 comments=$2 count opened starred id
+  local login=$1 comments=$2 activity count gap reason opened starred id
 
-  count=$(other_repo_count "$login") || return 1
-  [[ "$count" =~ ^[0-9]+$ ]] || return 1
-  ((count >= min_repos)) || return 0
+  activity=$(recent_activity "$login") || return 1
+  [[ "$activity" =~ ^([0-9]+)\ (-1|[0-9]+)$ ]] || return 1
+  count=${BASH_REMATCH[1]} gap=${BASH_REMATCH[2]}
+  if ((count >= min_repos)); then
+    reason="$count other repos"
+  elif ((gap >= 0 && gap <= burst_seconds)); then
+    reason="commented in two repos ${gap}s apart"
+  else
+    return 0
+  fi
 
   opened=$(has_opened_issue_or_pr "$login") || return 1
   [[ "$opened" == no ]] || return 0
@@ -118,7 +130,7 @@ moderate_user() {
   fi
 
   if [[ "$dry_run" == true ]]; then
-    log "would block $login ($count other repos): $(jq -r .url <<<"$comments" | paste -sd ' ' -)"
+    log "would block $login ($reason): $(jq -r .url <<<"$comments" | paste -sd ' ' -)"
     return 0
   fi
 
@@ -126,7 +138,7 @@ moderate_user() {
   # next scan, but nothing would retry a failed block once it is gone.
   personal_gh api --silent --method PUT "user/blocks/$login" \
     || personal_gh api --silent "user/blocks/$login" || return 1
-  log "blocked $login ($count other repos)"
+  log "blocked $login ($reason)"
 
   while IFS= read -r id; do
     # shellcheck disable=SC2016
