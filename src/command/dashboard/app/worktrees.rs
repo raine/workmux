@@ -205,13 +205,12 @@ fn worktree_context(
 }
 
 fn remove_worktree(
-    handle: &str,
     path: &Path,
     keep_branch: bool,
     mux: Arc<dyn Multiplexer>,
 ) -> anyhow::Result<workflow::types::RemoveResult> {
     let ctx = worktree_context(path, mux)?;
-    workflow::remove_quiet(handle, true, keep_branch, &ctx)
+    workflow::remove_quiet(path, true, keep_branch, &ctx)
 }
 
 fn spawn_add_worktree_job(
@@ -437,7 +436,11 @@ impl App {
                 let Some(agent) = self.agents.get(selected) else {
                     return;
                 };
-                self.find_worktree_containing(&agent.path)
+                // Remote rows use a local placeholder path for grouping.
+                match &agent.remote {
+                    Some(_) => None,
+                    None => self.find_worktree_containing(&agent.path),
+                }
             }
         };
 
@@ -519,7 +522,7 @@ impl App {
         let mux = self.mux.clone();
         let tx = self.event_tx.clone();
         std::thread::spawn(move || {
-            let result = remove_worktree(&plan.handle, &plan.path, plan.keep_branch, mux)
+            let result = remove_worktree(&plan.path, plan.keep_branch, mux)
                 .map_err(|error| format!("{error:#}"));
             let _ = tx.send(AppEvent::RemoveWorktreeResult(plan.path, result));
         });
@@ -772,7 +775,7 @@ impl App {
             for (i, (handle, path)) in paths_to_remove.iter().enumerate() {
                 let _ = tx.send(AppEvent::SweepProgressUpdate(i + 1, total, handle.clone()));
 
-                match remove_worktree(handle, path, false, mux.clone()) {
+                match remove_worktree(path, false, mux.clone()) {
                     Ok(result) if result.cleanup_scheduled => outcome.scheduled += 1,
                     Ok(_) => outcome.completed += 1,
                     Err(_) => failures += 1,

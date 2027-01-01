@@ -202,7 +202,7 @@ def test_batch_partial_failure(
     assert (trees[1].path / "dirty.txt").read_text() == "uncommitted changes"
 
 
-@pytest.mark.parametrize("agent_dir", ["", "src", "main"])
+@pytest.mark.parametrize("agent_dir", ["", "src", "main", "duplicate"])
 def test_remove_from_agent_in_other_repository(
     mux_server: TmuxEnvironment,
     workmux_exe_path: Path,
@@ -216,6 +216,13 @@ def test_remove_from_agent_in_other_repository(
     setup_git_repo(other, env.env)
     write_workmux_config(other)
     trees = add_worktrees(env, workmux_exe_path, other, ["feature"])
+    sibling = other / "aaa" / "feature"
+    if agent_dir == "duplicate":
+        # Git lists this same-named worktree before the agent's worktree.
+        env.run_command(
+            ["git", "worktree", "add", "-b", "unrelated", str(sibling)], cwd=other
+        )
+        create_dirty_file(sibling)
     if agent_dir == "main":
         cwd = other
     else:
@@ -241,3 +248,6 @@ def test_remove_from_agent_in_other_repository(
         lambda: not trees[0].path.exists() and trees[0].window not in env.list_windows()
     )
     assert_branches_deleted(env, other, ["feature"])
+    if agent_dir == "duplicate":
+        assert (sibling / "dirty.txt").read_text() == "uncommitted changes"
+        assert_branches_present(env, other, ["unrelated"])
