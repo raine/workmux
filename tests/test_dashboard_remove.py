@@ -10,8 +10,10 @@ from .conftest import (
     create_commit,
     create_dirty_file,
     poll_until,
+    setup_git_repo,
     write_workmux_config,
 )
+from .support.agent_state import build_status_cmd_with_marker, stabilize_tmux_pane
 from .support.worktrees import (
     add_worktrees,
     assert_branches_deleted,
@@ -24,11 +26,13 @@ from .support.worktrees import (
 pytestmark = pytest.mark.tmux_only
 
 
-def dashboard(env: TmuxEnvironment, exe: Path):
+def dashboard(
+    env: TmuxEnvironment, exe: Path, tab: str = "worktrees", ready: str = "experiment"
+):
     pane = env.runner_pane_id
     assert pane
     env.tmux(["resize-window", "-t", pane, "-x", "114", "-y", "30"])
-    env.send_keys(pane, f"{shlex.quote(str(exe))} dashboard --tab worktrees")
+    env.send_keys(pane, f"{shlex.quote(str(exe))} dashboard --tab {tab}")
 
     def expect(*keys: str, text: str) -> str:
         if keys:
@@ -38,7 +42,7 @@ def dashboard(env: TmuxEnvironment, exe: Path):
         )
         return env.capture_pane(pane) or ""
 
-    expect(text="experiment")
+    expect(text=ready)
     return expect
 
 
@@ -196,3 +200,54 @@ def test_batch_partial_failure(
     assert_branches_present(env, repo_path, ["prototype"])
     assert trees[1].window in env.list_windows()
     assert (trees[1].path / "dirty.txt").read_text() == "uncommitted changes"
+
+
+@pytest.mark.parametrize("agent_dir", ["", "src", "main", "duplicate"])
+def test_remove_from_agent_in_other_repository(
+    mux_server: TmuxEnvironment,
+    workmux_exe_path: Path,
+    repo_path: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    agent_dir: str,
+):
+    env = mux_server
+    write_workmux_config(repo_path)
+    other = tmp_path_factory.mktemp("other")
+    setup_git_repo(other, env.env)
+    write_workmux_config(other)
+    trees = add_worktrees(env, workmux_exe_path, other, ["feature"])
+    sibling = other / "aaa" / "feature"
+    if agent_dir == "duplicate":
+        # Git lists this same-named worktree before the agent's worktree.
+        env.run_command(
+            ["git", "worktree", "add", "-b", "unrelated", str(sibling)], cwd=other
+        )
+        create_dirty_file(sibling)
+    if agent_dir == "main":
+        cwd = other
+    else:
+        cwd = trees[0].path / agent_dir
+        cwd.mkdir(exist_ok=True)
+    marker = env.tmp_path / "agent-registered"
+    env.send_keys(trees[0].window, f"cd {shlex.quote(str(cwd))}")
+    env.send_keys(
+        trees[0].window,
+        build_status_cmd_with_marker(env, workmux_exe_path, "working", marker),
+    )
+    assert poll_until(marker.exists)
+    stabilize_tmux_pane(env, trees[0].window)
+
+    expect = dashboard(env, workmux_exe_path, tab="agents", ready="Preview:")
+    if agent_dir == "main":
+        expect("r", text="Cannot remove the main worktree")
+        assert_worktrees_exist(trees)
+        return
+    expect("r", text="Remove feature?")
+    env.send_keys(env.runner_pane_id or "", "y", enter=False)
+    assert poll_until(
+        lambda: not trees[0].path.exists() and trees[0].window not in env.list_windows()
+    )
+    assert_branches_deleted(env, other, ["feature"])
+    if agent_dir == "duplicate":
+        assert (sibling / "dirty.txt").read_text() == "uncommitted changes"
+        assert_branches_present(env, other, ["unrelated"])

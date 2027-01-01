@@ -9,6 +9,7 @@ use anyhow::Context as _;
 
 use crate::git;
 use crate::multiplexer::Multiplexer;
+use crate::util::{canon_or_self, owning_worktree};
 use crate::workflow;
 
 use super::super::agent;
@@ -204,13 +205,12 @@ fn worktree_context(
 }
 
 fn remove_worktree(
-    handle: &str,
     path: &Path,
     keep_branch: bool,
     mux: Arc<dyn Multiplexer>,
 ) -> anyhow::Result<workflow::types::RemoveResult> {
     let ctx = worktree_context(path, mux)?;
-    workflow::remove_quiet(handle, true, keep_branch, &ctx)
+    workflow::remove_quiet(path, true, keep_branch, &ctx)
 }
 
 fn spawn_add_worktree_job(
@@ -436,20 +436,26 @@ impl App {
                 let Some(agent) = self.agents.get(selected) else {
                     return;
                 };
-                let agent_path = &agent.path;
-                self.worktrees
-                    .iter()
-                    .find(|w| w.path == *agent_path)
-                    .cloned()
+                // Remote rows use a local placeholder path for grouping.
+                match &agent.remote {
+                    Some(_) => None,
+                    None => self.find_worktree_containing(&agent.path),
+                }
             }
         };
 
         let Some(worktree) = worktree else {
+            self.set_status_message("No worktree found");
             return;
         };
 
         // Block removal of main worktree
-        if worktree.is_main || self.removals.contains(&worktree.path) {
+        if worktree.is_main {
+            self.set_status_message("Cannot remove the main worktree");
+            return;
+        }
+        if self.removals.contains(&worktree.path) {
+            self.set_status_message("Removal already in progress");
             return;
         }
 
@@ -463,6 +469,16 @@ impl App {
             keep_branch: false,
             force_armed: false,
         }));
+    }
+
+    /// Find the worktree that contains `path`, in the repository of `path`.
+    /// An agent can run in another repository than the Worktrees tab shows.
+    fn find_worktree_containing(&self, path: &Path) -> Option<workflow::types::WorktreeInfo> {
+        let worktrees = workflow::list_in(&self.config, self.mux.as_ref(), &[], Some(path)).ok()?;
+        let roots: Vec<PathBuf> = worktrees.iter().map(|w| canon_or_self(&w.path)).collect();
+        let root = owning_worktree(&canon_or_self(path), &roots)?;
+        let index = roots.iter().position(|r| r == root)?;
+        worktrees.into_iter().nth(index)
     }
 
     /// Toggle keep-branch in the pending remove plan.
@@ -506,7 +522,7 @@ impl App {
         let mux = self.mux.clone();
         let tx = self.event_tx.clone();
         std::thread::spawn(move || {
-            let result = remove_worktree(&plan.handle, &plan.path, plan.keep_branch, mux)
+            let result = remove_worktree(&plan.path, plan.keep_branch, mux)
                 .map_err(|error| format!("{error:#}"));
             let _ = tx.send(AppEvent::RemoveWorktreeResult(plan.path, result));
         });
@@ -759,7 +775,7 @@ impl App {
             for (i, (handle, path)) in paths_to_remove.iter().enumerate() {
                 let _ = tx.send(AppEvent::SweepProgressUpdate(i + 1, total, handle.clone()));
 
-                match remove_worktree(handle, path, false, mux.clone()) {
+                match remove_worktree(path, false, mux.clone()) {
                     Ok(result) if result.cleanup_scheduled => outcome.scheduled += 1,
                     Ok(_) => outcome.completed += 1,
                     Err(_) => failures += 1,

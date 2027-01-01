@@ -22,6 +22,10 @@ editUrl: https://github.com/raine/workmux/edit/main/CHANGELOG.md
 <!-- skipped: v0.1.25 -->
 <!-- skipped: v0.1.8 -->
 
+## Unreleased
+
+- Dashboard: `r` in the Agents tab now works for agents from another repository and for agents running in a subfolder of a worktree. When the worktree can't be removed, the footer says why. ([#349](https://github.com/raine/workmux/issues/349))
+
 ## v0.1.290 (2026-12-21)
 
 **A note from the author**

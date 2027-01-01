@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, anyhow, ensure};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::cmd::Cmd;
 use crate::git;
@@ -177,7 +177,8 @@ impl MarkedWorktree {
                 && self.identity.repository.common_dir == ctx.git_common_dir.canonicalize()?,
             "Repository or main branch changed"
         );
-        remove_with_hook_output(&self.handle, false, keep, ctx, false, Some(self))
+        let target = resolve_removal(&self.handle, ctx)?;
+        remove_resolved(target, false, keep, ctx, false, Some(self))
     }
 
     pub(super) fn delete_branch(&self) -> Result<()> {
@@ -229,46 +230,55 @@ pub fn remove(
     keep_branch: bool,
     context: &WorkflowContext,
 ) -> Result<RemoveResult> {
-    remove_with_hook_output(handle, force, keep_branch, context, true, None)
+    let target = resolve_removal(handle, context)?;
+    remove_resolved(target, force, keep_branch, context, true, None)
 }
 
-/// Remove a worktree while keeping hook output away from the terminal.
+/// Remove the exact worktree selected in the dashboard. Directory names
+/// can repeat under different parents in the same repository.
 pub fn remove_quiet(
-    handle: &str,
+    path: &Path,
     force: bool,
     keep_branch: bool,
     context: &WorkflowContext,
 ) -> Result<RemoveResult> {
-    remove_with_hook_output(handle, force, keep_branch, context, false, None)
+    let target = git::list_worktrees_in(Some(&context.execution_dir))?
+        .into_iter()
+        .find(|(root, _)| root == path)
+        .with_context(|| format!("Worktree '{}' is not registered", path.display()))?;
+    remove_resolved(target, force, keep_branch, context, false, None)
 }
 
-fn remove_with_hook_output(
-    handle: &str,
+fn resolve_removal(handle: &str, context: &WorkflowContext) -> Result<(PathBuf, String)> {
+    // Get worktree path and branch - this also validates that the worktree exists
+    // Smart resolution: try handle first, then branch name
+    let workdir = Some(context.execution_dir.as_path());
+    match git::find_worktree_in(handle, workdir) {
+        Ok(worktree) => Ok(worktree),
+        Err(e) => {
+            if let Some(path) = fallback_worktree_path(handle, context)? {
+                Ok((path, String::new()))
+            } else {
+                Err(anyhow!(
+                    "Worktree '{}' not found. Use 'workmux list' to see available worktrees.",
+                    handle
+                )
+                .context(e))
+            }
+        }
+    }
+}
+
+fn remove_resolved(
+    (worktree_path, branch_name): (PathBuf, String),
     force: bool,
     keep_branch: bool,
     context: &WorkflowContext,
     show_hook_output: bool,
     marked: Option<&MarkedWorktree>,
 ) -> Result<RemoveResult> {
-    info!(handle = handle, force, keep_branch, "remove:start");
-
-    // Get worktree path and branch - this also validates that the worktree exists
-    // Smart resolution: try handle first, then branch name
+    info!(path = %worktree_path.display(), force, keep_branch, "remove:start");
     let workdir = Some(context.execution_dir.as_path());
-    let (worktree_path, branch_name) = match git::find_worktree_in(handle, workdir) {
-        Ok(worktree) => worktree,
-        Err(e) => {
-            if let Some(path) = fallback_worktree_path(handle, context)? {
-                (path, String::new())
-            } else {
-                return Err(anyhow!(
-                    "Worktree '{}' not found. Use 'workmux list' to see available worktrees.",
-                    handle
-                )
-                .context(e));
-            }
-        }
-    };
 
     if let Some(target) = marked {
         ensure!(
