@@ -9,6 +9,7 @@ use anyhow::Context as _;
 
 use crate::git;
 use crate::multiplexer::Multiplexer;
+use crate::util::{canon_or_self, owning_worktree};
 use crate::workflow;
 
 use super::super::agent;
@@ -436,20 +437,22 @@ impl App {
                 let Some(agent) = self.agents.get(selected) else {
                     return;
                 };
-                let agent_path = &agent.path;
-                self.worktrees
-                    .iter()
-                    .find(|w| w.path == *agent_path)
-                    .cloned()
+                self.find_worktree_containing(&agent.path)
             }
         };
 
         let Some(worktree) = worktree else {
+            self.set_status_message("No worktree found");
             return;
         };
 
         // Block removal of main worktree
-        if worktree.is_main || self.removals.contains(&worktree.path) {
+        if worktree.is_main {
+            self.set_status_message("Cannot remove the main worktree");
+            return;
+        }
+        if self.removals.contains(&worktree.path) {
+            self.set_status_message("Removal already in progress");
             return;
         }
 
@@ -463,6 +466,16 @@ impl App {
             keep_branch: false,
             force_armed: false,
         }));
+    }
+
+    /// Find the worktree that contains `path`, in the repository of `path`.
+    /// An agent can run in another repository than the Worktrees tab shows.
+    fn find_worktree_containing(&self, path: &Path) -> Option<workflow::types::WorktreeInfo> {
+        let worktrees = workflow::list_in(&self.config, self.mux.as_ref(), &[], Some(path)).ok()?;
+        let roots: Vec<PathBuf> = worktrees.iter().map(|w| canon_or_self(&w.path)).collect();
+        let root = owning_worktree(&canon_or_self(path), &roots)?;
+        let index = roots.iter().position(|r| r == root)?;
+        worktrees.into_iter().nth(index)
     }
 
     /// Toggle keep-branch in the pending remove plan.
